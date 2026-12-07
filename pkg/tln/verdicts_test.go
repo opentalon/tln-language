@@ -3,6 +3,7 @@ package tln_test
 import (
 	"context"
 	"reflect"
+	"sync"
 	"testing"
 
 	"github.com/opentalon/tln-language/pkg/tln"
@@ -101,5 +102,52 @@ strict rule "Admins may delete" {
 	res = assertCall(t, src, map[string]any{"tool.action": "delete", "actor.group": "trial"})
 	if len(res.Verdicts) != 1 || res.Verdicts[0].Kind != tln.VerdictBlock {
 		t.Fatalf("non-admin: want the block, got %#v", res.Verdicts)
+	}
+}
+
+// A program compiled once runs many times, concurrently, each run over its
+// own facts, with the same verdicts a fresh Run gives.
+func TestCompile_RunsManyTimes(t *testing.T) {
+	prog, err := tln.Compile(verdictSrc)
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	var wg sync.WaitGroup
+	for i := range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx := context.Background()
+			amount := 10.0
+			if i%2 == 0 {
+				amount = 5000.0
+			}
+			store := tln.NewMemoryStore()
+			if err := store.Assert(ctx, []tln.Fact{
+				{RecordID: "1", Attribute: ":record/type", Value: "tool_call"},
+				{RecordID: "1", Attribute: ":attr/tool.name", Value: "bank.pay"},
+				{RecordID: "1", Attribute: ":attr/arg.amount", Value: amount},
+			}); err != nil {
+				t.Errorf("Assert: %v", err)
+				return
+			}
+			res, err := prog.Run(ctx, tln.WithFactStore(store))
+			if err != nil {
+				t.Errorf("Run: %v", err)
+				return
+			}
+			if blocked := len(res.Verdicts) == 1 && res.Verdicts[0].Kind == tln.VerdictBlock; blocked != (amount > 1000) {
+				t.Errorf("amount %v: verdicts %#v", amount, res.Verdicts)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func TestCompile_ReportsCompileErrors(t *testing.T) {
+	if _, err := tln.Compile(`rule "x" {`); err == nil {
+		t.Fatal("want a compile error")
+	} else if _, ok := err.(*tln.CompileError); !ok {
+		t.Fatalf("want *tln.CompileError, got %T", err)
 	}
 }

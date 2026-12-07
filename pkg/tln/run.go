@@ -53,28 +53,58 @@ func NewMemoryStore() *factstore.MemoryStore {
 // Pipeline: lex → parse → validate → plan → execute.
 // Compile-stage errors return *CompileError; runtime errors from
 // MCP steps or the fact store surface as plain errors.
+//
+// A host that runs the same source many times compiles it once with
+// [Compile] and calls [Program.Run] instead.
 func Run(ctx context.Context, src string, opts ...Option) (*Result, error) {
+	p, err := Compile(src, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return p.Run(ctx, opts...)
+}
+
+// Program is a compiled tln source. It holds no run state: one Program
+// may be run any number of times, concurrently, each run with its own
+// options (fact store, tool resolver, hooks).
+type Program struct {
+	prog  *ast.Program
+	plans map[string]*planner.QueryPlan
+}
+
+// Compile runs lex → parse → resolve imports → validate → plan once and
+// returns the result for [Program.Run]. Only [WithFilename] applies here;
+// the run options go to Run. Errors are *CompileError.
+func Compile(src string, opts ...Option) (*Program, error) {
 	cfg := &runConfig{file: "<tln>"}
 	for _, opt := range opts {
 		opt(cfg)
 	}
-
 	prog, plans, err := compileProgram(cfg.file, src)
 	if err != nil {
 		return nil, err
 	}
+	return &Program{prog: prog, plans: plans}, nil
+}
 
-	if needsFactStore(plans) && cfg.factStore == nil {
+// Run executes the compiled program as [Run] does its source.
+func (p *Program) Run(ctx context.Context, opts ...Option) (*Result, error) {
+	cfg := &runConfig{}
+	for _, opt := range opts {
+		opt(cfg)
+	}
+
+	if needsFactStore(p.plans) && cfg.factStore == nil {
 		return nil, ErrRequiresFactStore
 	}
 
 	exec := executor.NewExecutor(cfg.factStore)
-	exec.Tools = effectiveResolver(cfg, prog)
+	exec.Tools = effectiveResolver(cfg, p.prog)
 	exec.ConfirmHook = cfg.confirm
 	exec.ApprovalHook = cfg.approval
 	exec.Queue = cfg.queue
 
-	blocks, err := exec.RunAll(ctx, plans)
+	blocks, err := exec.RunAll(ctx, p.plans)
 	if err != nil {
 		return nil, err
 	}
