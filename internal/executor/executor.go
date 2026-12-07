@@ -54,6 +54,11 @@ type BlockResult struct {
 	// (or one that matched nothing) reports an empty list, so a host never
 	// has to tell nil from empty. tln executes none of them.
 	Actions []FiredAction
+
+	// Verdicts holds the outcome of the block's block / allow / requires
+	// clause for each matched row, after defeasible resolution. Always
+	// non-nil, like Actions. tln enforces none of them.
+	Verdicts []Verdict
 }
 
 // StepResult records one step's execution.
@@ -221,6 +226,7 @@ func (e *Executor) RunWithPresets(ctx context.Context, plan *planner.QueryPlan, 
 		BlockName: plan.BlockName,
 		Vars:      map[string]any{},
 		Actions:   []FiredAction{},
+		Verdicts:  []Verdict{},
 	}
 	for k, v := range presets {
 		result.Vars[k] = v
@@ -238,6 +244,9 @@ func (e *Executor) RunWithPresets(ctx context.Context, plan *planner.QueryPlan, 
 	result.Flagged = flaggedRows(plan, result.Vars)
 	if fired, ok := result.Vars[planner.ActionsVar].([]FiredAction); ok && fired != nil {
 		result.Actions = fired
+	}
+	if verdicts, ok := result.Vars[planner.VerdictsVar].([]Verdict); ok && verdicts != nil {
+		result.Verdicts = verdicts
 	}
 	tlnlog.BlockEval(ctx, plan.BlockName, "", len(result.Flagged), time.Since(start))
 	return result, nil
@@ -539,6 +548,8 @@ func (e *Executor) execComputation(ctx context.Context, gc *planner.GoComputatio
 		vars[gc.Into] = result
 	case planner.FuncFireActions:
 		vars[gc.Into] = e.execFireActions(ctx, gc, vars)
+	case planner.FuncFireVerdicts:
+		vars[gc.Into] = e.execFireVerdicts(ctx, gc, vars)
 	case planner.FuncRemediateMCP:
 		result, err := e.execRemediate(ctx, gc, vars)
 		if err != nil {

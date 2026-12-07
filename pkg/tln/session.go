@@ -160,7 +160,7 @@ func (s *Session) RunAll(ctx context.Context) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Result{Blocks: blocks, Actions: collectActions(blocks)}, nil
+	return newResult(blocks), nil
 }
 
 // Snapshot returns the current store contents (entity id → attribute →
@@ -262,7 +262,7 @@ func (s *Session) handle(ctx context.Context, block *ast.OnBlock, ev factstore.E
 				f.Err = err
 			} else {
 				blocks := map[string]*BlockResult{res.BlockName: res}
-				f.Result = &Result{Blocks: blocks, Actions: collectActions(blocks)}
+				f.Result = newResult(blocks)
 			}
 			s.pending = append(s.pending, f)
 		}

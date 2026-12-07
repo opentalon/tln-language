@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/opentalon/tln-language/internal/actions"
 	"github.com/opentalon/tln-language/internal/diagnostic"
 	"github.com/opentalon/tln-language/internal/executor"
 	"github.com/opentalon/tln-language/internal/lexer"
@@ -54,6 +55,21 @@ type StepResult = executor.StepResult
 // arguments a host reads.
 type Action = executor.FiredAction
 
+// Verdict is the outcome a rule's `block`, `allow` or `requires` clause
+// gives one matched row: the rule, the kind ("block", "allow", "requires"),
+// what the clause names (Target; "approval" with Role for `requires
+// approval from role "r"`), the rendered reason, the rule's priority and
+// whether it is strict. Like an action it is data: tln enforces nothing,
+// the host decides what a block or a requirement means for it.
+type Verdict = executor.Verdict
+
+// Verdict kinds.
+const (
+	VerdictBlock    = actions.VerdictBlock
+	VerdictAllow    = actions.VerdictAllow
+	VerdictRequires = actions.VerdictRequires
+)
+
 // Diagnostic is one compilation diagnostic (error, warning, or info).
 type Diagnostic = diagnostic.Diagnostic
 
@@ -82,6 +98,12 @@ type Result struct {
 	// time. Never nil; a ruleset with no `do` clauses yields an empty
 	// slice.
 	Actions []Action
+
+	// Verdicts is every verdict a rule's block / allow / requires clause
+	// gave in this run, after defeasible resolution — a rule defeated for
+	// a row (by a strict rule or an `overrides` clause) contributes
+	// nothing for it. Ordered like Actions. Never nil.
+	Verdicts []Verdict
 
 	// ResolvedNames maps entity id → display name, populated only by
 	// [Run] when a FactStore is wired up (the fact store holds the
@@ -257,7 +279,27 @@ func RunWorkflow(ctx context.Context, src string, opts ...Option) (*Result, erro
 		return nil, err
 	}
 
-	return &Result{Blocks: blocks, Actions: collectActions(blocks)}, nil
+	return newResult(blocks), nil
+}
+
+// newResult assembles the run-level result from the per-block ones.
+func newResult(blocks map[string]*BlockResult) *Result {
+	return &Result{Blocks: blocks, Actions: collectActions(blocks), Verdicts: collectVerdicts(blocks)}
+}
+
+// collectVerdicts flattens the per-block verdict lists in sorted block
+// name order, for the same determinism as collectActions.
+func collectVerdicts(blocks map[string]*BlockResult) []Verdict {
+	names := make([]string, 0, len(blocks))
+	for name := range blocks {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := []Verdict{}
+	for _, name := range names {
+		out = append(out, blocks[name].Verdicts...)
+	}
+	return out
 }
 
 // collectActions flattens the per-block action lists into the run-level
