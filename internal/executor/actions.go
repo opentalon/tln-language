@@ -16,6 +16,10 @@ import (
 // back on the block result.
 type FiredAction = actions.Fired
 
+// Verdict is the outcome of a rule's block / allow / requires clause for
+// one matched row. tln enforces none of them — the host does.
+type Verdict = actions.Verdict
+
 // execFireActions resolves a rule's `do` clauses against the rows it
 // matched. Actions fire in source order per row, rows in flagged-set
 // order. Nothing is dispatched: the result is a payload for the host.
@@ -24,7 +28,31 @@ func (e *Executor) execFireActions(ctx context.Context, gc *planner.GoComputatio
 	if rule == nil || len(rule.Do) == 0 {
 		return nil
 	}
-	rows, _ := vars[gc.Input].([][]any)
+	rows := e.ruleRows(ctx, vars[gc.Input], actions.ReferencedAttrs(rule))
+	if len(rows) == 0 {
+		return nil
+	}
+	return actions.Fire(rule, rows)
+}
+
+// execFireVerdicts resolves a rule's block / allow / requires clause
+// against the rows it matched, rendering its reason per row.
+func (e *Executor) execFireVerdicts(ctx context.Context, gc *planner.GoComputation, vars map[string]any) []Verdict {
+	rule, _ := gc.Params["rule"].(*ast.RuleBlock)
+	if !actions.HasVerdict(rule) {
+		return nil
+	}
+	rows := e.ruleRows(ctx, vars[gc.Input], actions.ReferencedVerdictAttrs(rule))
+	if len(rows) == 0 {
+		return nil
+	}
+	return actions.Verdicts(rule, rows)
+}
+
+// ruleRows turns a rule's matched rows into one actions.Row per distinct
+// entity, in flagged-row order, carrying the attributes names lists.
+func (e *Executor) ruleRows(ctx context.Context, input any, names []string) []actions.Row {
+	rows, _ := input.([][]any)
 
 	// Distinct entity ids, preserving flagged-row order.
 	var ids []int
@@ -44,7 +72,7 @@ func (e *Executor) execFireActions(ctx context.Context, gc *planner.GoComputatio
 		return nil
 	}
 
-	attrsByID, flatByID := e.fetchActionRows(ctx, ids, actions.ReferencedAttrs(rule))
+	attrsByID, flatByID := e.fetchActionRows(ctx, ids, names)
 
 	// AggregateRows carries every matched row so a literal argument can
 	// interpolate {count} / {avg(attr.x)} the same way a label does.
@@ -54,13 +82,13 @@ func (e *Executor) execFireActions(ctx context.Context, gc *planner.GoComputatio
 	}
 
 	now := e.now()
-	actionRows := make([]actions.Row, 0, len(ids))
+	out := make([]actions.Row, 0, len(ids))
 	for _, id := range ids {
 		attrs := attrsByID[id]
 		if attrs == nil {
 			attrs = map[string]any{}
 		}
-		actionRows = append(actionRows, actions.Row{
+		out = append(out, actions.Row{
 			ID:    id,
 			Attrs: attrs,
 			Ctx: template.RenderContext{
@@ -70,7 +98,7 @@ func (e *Executor) execFireActions(ctx context.Context, gc *planner.GoComputatio
 			},
 		})
 	}
-	return actions.Fire(rule, actionRows)
+	return out
 }
 
 // fetchActionRows returns two views of each entity: attrs holds only the
@@ -126,7 +154,7 @@ func (e *Executor) fetchActionRows(ctx context.Context, ids []int, names []strin
 	return attrs, flat
 }
 
-// resolveDefeatedActions drops the actions of rules that lost defeasible
+// resolveDefeatedActions drops the actions and verdicts of rules that lost defeasible
 // resolution against another rule matching the same row. Resolution runs
 // across every rule plan in the run — a `strict` rule in one block can
 // defeat an `approve` in another — so it happens here, after all blocks
@@ -148,12 +176,14 @@ func resolveDefeatedActions(plans map[string]*planner.QueryPlan, results map[str
 	var warnings []string
 	seen := map[string]bool{}
 	for _, res := range results {
-		if len(res.Actions) == 0 {
+		if len(res.Actions) == 0 && len(res.Verdicts) == 0 {
 			continue
 		}
 		kept, warns := actions.Resolve(res.Actions, matched)
 		res.Actions = kept
-		for _, w := range warns {
+		keptVerdicts, verdictWarns := actions.ResolveVerdicts(res.Verdicts, matched)
+		res.Verdicts = keptVerdicts
+		for _, w := range append(warns, verdictWarns...) {
 			if seen[w] {
 				continue
 			}

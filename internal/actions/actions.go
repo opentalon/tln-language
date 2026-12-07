@@ -154,8 +154,22 @@ func templateRefAttr(path string) string {
 // Rules with no `do` clauses still participate — an `overrides` clause on a
 // silent rule is how a policy suppresses another rule's actions.
 func Resolve(fired []Fired, matched map[int][]*ast.RuleBlock) (kept []Fired, warnings []string) {
+	winners, warnings := defeasibleWinners(matched)
 	kept = make([]Fired, 0, len(fired))
-	winners := map[int]map[string]bool{}
+	for _, f := range fired {
+		if names, ok := winners[f.EntityID]; ok && !names[f.Rule] {
+			continue
+		}
+		kept = append(kept, f)
+	}
+	return kept, warnings
+}
+
+// defeasibleWinners decides, per row with conflicting rules, which rules
+// win; a row missing from the result has no conflict and keeps every rule.
+// Warnings come back sorted so the same facts report the same list.
+func defeasibleWinners(matched map[int][]*ast.RuleBlock) (winners map[int]map[string]bool, warnings []string) {
+	winners = map[int]map[string]bool{}
 	seenWarn := map[string]bool{}
 	for id, rules := range matched {
 		group := conflicting(rules)
@@ -183,16 +197,10 @@ func Resolve(fired []Fired, matched map[int][]*ast.RuleBlock) (kept []Fired, war
 			warnings = append(warnings, warn)
 		}
 	}
-	for _, f := range fired {
-		if names, ok := winners[f.EntityID]; ok && !names[f.Rule] {
-			continue
-		}
-		kept = append(kept, f)
-	}
 	// matched is a map, so warning discovery order isn't stable; sort so two
 	// runs over the same facts produce the same list.
 	sort.Strings(warnings)
-	return kept, warnings
+	return winners, warnings
 }
 
 // conflicting returns the rules that an `overrides` edge connects to

@@ -211,3 +211,37 @@ succeed.
 `examples/talooner_review.tln` is a full deterministic GitHub PR review policy
 built on `do` actions, with `examples/talooner_review.tln.test` covering the
 cases where rules must *not* fire.
+
+## Verdicts: `block`, `allow`, `requires`
+
+A rule's outcome clause comes back the same way its `do` clauses do: as data
+on `Result.Verdicts` (and per block on `BlockResult.Verdicts`), one entry per
+matched row. tln enforces none of them; the host decides what a block or a
+requirement means.
+
+```tln
+rule "Large payments are blocked" {
+  for records where type == "tool_call" and attr "arg.amount" > 1000
+  block "bank.pay"
+  reason "payment of {attr.arg.amount} is over the limit"
+  priority HIGH
+}
+```
+
+gives
+
+```go
+tln.Verdict{EntityID: 1, Rule: "Large payments are blocked", Kind: "block",
+    Target: "bank.pay", Reason: "payment of 5000 is over the limit", Priority: "high"}
+```
+
+- `Kind` is `block`, `allow` or `requires`. `Target` is what the clause
+  names; for `requires approval from role "r"` it is `approval` and `Role`
+  is `r`.
+- `Reason` is the rule's `reason`, rendered against the row like a `do`
+  argument. It is empty when the rule gives none.
+- Verdicts go through the same [defeasible resolution](defeasible.md) as
+  actions: a rule defeated for a row (by a `strict` rule or an `overrides`
+  clause) contributes no verdict for it.
+- The list is never nil and is ordered by block name, then row, so the same
+  facts and rules give the same verdicts every time.

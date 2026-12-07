@@ -33,12 +33,17 @@ const (
 	FuncOptimizeILP          = "optimize_ilp"
 	FuncAsOfIntersect        = "asof_intersect"
 	FuncFireActions          = "fire_actions"
+	FuncFireVerdicts         = "fire_verdicts"
 )
 
 // ActionsVar is the variable a rule plan's fire_actions step binds its
 // resolved actions to. The executor reads it back off the scope to build
 // the block result's action list.
 const ActionsVar = "fired_actions"
+
+// VerdictsVar is the variable a rule plan's fire_verdicts step binds the
+// verdicts of its block / allow / requires clause to.
+const VerdictsVar = "fired_verdicts"
 
 // ─── Plan step types ──────────────────────────────────────────────────────────
 
@@ -866,6 +871,16 @@ func (p *planner) planRule(b *ast.RuleBlock) *QueryPlan {
 			Input:    last,
 			Params:   map[string]any{"rule": b},
 			Into:     ActionsVar,
+		})
+	}
+	// block / allow / requires: the rule's verdict for every matched row,
+	// handed back like its actions.
+	if b.Block != nil || b.Allow != nil || b.Requires != nil {
+		plan.Steps = append(plan.Steps, &GoComputation{
+			Function: FuncFireVerdicts,
+			Input:    last,
+			Params:   map[string]any{"rule": b},
+			Into:     VerdictsVar,
 		})
 	}
 	return plan
