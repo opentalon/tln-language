@@ -32,6 +32,7 @@ const (
 	FuncOptimizeACO          = "optimize_aco"
 	FuncOptimizeILP          = "optimize_ilp"
 	FuncAsOfIntersect        = "asof_intersect"
+	FuncMLNarrow             = "ml_narrow"
 	FuncFireActions          = "fire_actions"
 	FuncFireVerdicts         = "fire_verdicts"
 )
@@ -122,6 +123,11 @@ type Filter struct {
 	Input      string
 	Condition  string          // human-readable trace label
 	Conditions []ast.Condition // the predicates to apply per row
+	Attrs      []string        // attributes the predicates read, fetched per row
+	// FailClosed drops a row whose predicate the evaluator cannot decide.
+	// Rules set it: a verdict or action must not fire on a guess. Detect
+	// keeps such rows so a new clause shape cannot silently empty a result.
+	FailClosed bool
 	Into       string
 }
 
@@ -609,109 +615,7 @@ func (p *planner) planDetect(b *ast.DetectBlock) *QueryPlan {
 	})
 	last := "candidates"
 
-	// Event-sequence conditions need per-entity event history lookups;
-	// they can't ride on Filter (no FactStore access there). Each
-	// condition becomes one EventSequenceStep — runs in the order the
-	// selector wrote them.
-	for i, es := range qb.eventSeqConds {
-		into := fmt.Sprintf("eventseq_%d", i)
-		plan.Steps = append(plan.Steps, &EventSequenceStep{
-			BlockName:     b.Name,
-			Input:         last,
-			Steps:         append([]string(nil), es.Steps...),
-			WindowSeconds: durationToSeconds(es.Window),
-			Into:          into,
-		})
-		last = into
-	}
-
-	// Record-sequence conditions run after event-sequence narrowing.
-	// Each condition becomes one RecordSequenceStep; output of step N
-	// is input of step N+1, so multiple sequences AND together by
-	// chaining narrowing operations.
-	for i, rs := range qb.recordSeqConds {
-		into := fmt.Sprintf("recordseq_%d", i)
-		on := rs.On
-		if on == "" {
-			on = "item"
-		}
-		plan.Steps = append(plan.Steps, &RecordSequenceStep{
-			BlockName:     b.Name,
-			Input:         last,
-			Steps:         append([]string(nil), rs.Steps...),
-			On:            on,
-			WindowSeconds: durationToSeconds(rs.Window),
-			Into:          into,
-		})
-		last = into
-	}
-
-	// Time-travel conditions: for each `was (<inner>) N <unit> ago`, read
-	// the inner condition against the store's past state (now−Delta) and
-	// intersect with the running candidate set on entity ID. Chaining
-	// intersects ANDs multiple `was…ago` conjuncts together.
-	last = p.appendAsOfSteps(plan, qb.asOfConds, last)
-
-	if len(qb.goConditions) > 0 {
-		plan.Steps = append(plan.Steps, &Filter{
-			Input:      last,
-			Condition:  renderGoConditions(qb.goConditions),
-			Conditions: append([]ast.Condition(nil), qb.goConditions...),
-			Into:       "filtered",
-		})
-		last = "filtered"
-	}
-
-	for i, ab := range qb.anomalyConds {
-		into := fmt.Sprintf("anomaly_%d", i)
-		plan.Steps = append(plan.Steps, &MLComputation{
-			Function: anomalyFunctionFor(ab.Method),
-			Input:    last,
-			Params: map[string]any{
-				"attr":        ab.AttrName,
-				"window":      ab.Window,
-				"value_index": indexOf(qb.findVars, ab.ValueVar),
-			},
-			Into: into,
-		})
-		last = into
-	}
-
-	for i, tb := range qb.thresholdConds {
-		into := fmt.Sprintf("threshold_%d", i)
-		plan.Steps = append(plan.Steps, &MLComputation{
-			Function: FuncLearnedThreshold,
-			Input:    last,
-			Params: map[string]any{
-				"attr":        tb.AttrName,
-				"method":      tb.Method,
-				"op":          tb.Op,
-				"window":      tb.Window,
-				"value_index": indexOf(qb.findVars, tb.ValueVar),
-			},
-			Into: into,
-		})
-		last = into
-	}
-
-	for i, cb := range qb.correlationConds {
-		into := fmt.Sprintf("correlation_%d", i)
-		plan.Steps = append(plan.Steps, &MLComputation{
-			Function: FuncCorrelationPearson,
-			Input:    last,
-			Params: map[string]any{
-				"attr_x":        cb.AttrNameX,
-				"attr_y":        cb.AttrNameY,
-				"op":            cb.Op,
-				"threshold":     cb.Threshold,
-				"window":        cb.Window,
-				"value_index_x": indexOf(qb.findVars, cb.ValueVarX),
-				"value_index_y": indexOf(qb.findVars, cb.ValueVarY),
-			},
-			Into: into,
-		})
-		last = into
-	}
+	last = p.appendNarrowingSteps(plan, qb, b.Name, last, "filtered", false)
 
 	if b.Anomaly != nil {
 		plan.Steps = append(plan.Steps, &MLComputation{
@@ -809,6 +713,160 @@ func (p *planner) planDetect(b *ast.DetectBlock) *QueryPlan {
 	return plan
 }
 
+// appendNarrowingSteps appends the steps that narrow a selector's candidate
+// rows beyond what the FactQuery expresses: event and record sequences,
+// time-travel intersects, the per-row Filter, and the ML conditions
+// (anomaly, learned_threshold, correlation). ML steps flag entity IDs rather
+// than producing rows, so a final ml_narrow step keeps the rows they all
+// flagged. It returns the variable holding the narrowed rows. Detect and rule
+// share it so a condition means the same in both.
+func (p *planner) appendNarrowingSteps(plan *QueryPlan, qb *queryBuilder, blockName, last, filterInto string, failClosed bool) string {
+	var mlSteps []string
+	// Event-sequence conditions need per-entity event history lookups;
+	// they can't ride on Filter (no FactStore access there). Each
+	// condition becomes one EventSequenceStep — runs in the order the
+	// selector wrote them.
+	for i, es := range qb.eventSeqConds {
+		into := fmt.Sprintf("eventseq_%d", i)
+		plan.Steps = append(plan.Steps, &EventSequenceStep{
+			BlockName:     blockName,
+			Input:         last,
+			Steps:         append([]string(nil), es.Steps...),
+			WindowSeconds: durationToSeconds(es.Window),
+			Into:          into,
+		})
+		last = into
+	}
+
+	// Record-sequence conditions run after event-sequence narrowing.
+	// Each condition becomes one RecordSequenceStep; output of step N
+	// is input of step N+1, so multiple sequences AND together by
+	// chaining narrowing operations.
+	for i, rs := range qb.recordSeqConds {
+		into := fmt.Sprintf("recordseq_%d", i)
+		on := rs.On
+		if on == "" {
+			on = "item"
+		}
+		plan.Steps = append(plan.Steps, &RecordSequenceStep{
+			BlockName:     blockName,
+			Input:         last,
+			Steps:         append([]string(nil), rs.Steps...),
+			On:            on,
+			WindowSeconds: durationToSeconds(rs.Window),
+			Into:          into,
+		})
+		last = into
+	}
+
+	// Time-travel conditions: for each `was (<inner>) N <unit> ago`, read
+	// the inner condition against the store's past state (now−Delta) and
+	// intersect with the running candidate set on entity ID. Chaining
+	// intersects ANDs multiple `was…ago` conjuncts together.
+	last = p.appendAsOfSteps(plan, qb.asOfConds, last)
+
+	if len(qb.goConditions) > 0 {
+		plan.Steps = append(plan.Steps, &Filter{
+			Input:      last,
+			Condition:  renderGoConditions(qb.goConditions),
+			Conditions: append([]ast.Condition(nil), qb.goConditions...),
+			Attrs:      p.conditionReads(qb.goConditions),
+			FailClosed: failClosed,
+			Into:       filterInto,
+		})
+		last = filterInto
+	}
+
+	for i, ab := range qb.anomalyConds {
+		into := fmt.Sprintf("anomaly_%d", i)
+		plan.Steps = append(plan.Steps, &MLComputation{
+			Function: anomalyFunctionFor(ab.Method),
+			Input:    last,
+			Params: map[string]any{
+				"attr":        ab.AttrName,
+				"window":      ab.Window,
+				"value_index": indexOf(qb.findVars, ab.ValueVar),
+			},
+			Into: into,
+		})
+		markFailClosed(plan, failClosed)
+		mlSteps = append(mlSteps, into)
+	}
+
+	for i, tb := range qb.thresholdConds {
+		into := fmt.Sprintf("threshold_%d", i)
+		plan.Steps = append(plan.Steps, &MLComputation{
+			Function: FuncLearnedThreshold,
+			Input:    last,
+			Params: map[string]any{
+				"attr":        tb.AttrName,
+				"method":      tb.Method,
+				"op":          tb.Op,
+				"window":      tb.Window,
+				"value_index": indexOf(qb.findVars, tb.ValueVar),
+			},
+			Into: into,
+		})
+		markFailClosed(plan, failClosed)
+		mlSteps = append(mlSteps, into)
+	}
+
+	for i, cb := range qb.correlationConds {
+		into := fmt.Sprintf("correlation_%d", i)
+		plan.Steps = append(plan.Steps, &MLComputation{
+			Function: FuncCorrelationPearson,
+			Input:    last,
+			Params: map[string]any{
+				"attr_x":        cb.AttrNameX,
+				"attr_y":        cb.AttrNameY,
+				"op":            cb.Op,
+				"threshold":     cb.Threshold,
+				"window":        cb.Window,
+				"value_index_x": indexOf(qb.findVars, cb.ValueVarX),
+				"value_index_y": indexOf(qb.findVars, cb.ValueVarY),
+			},
+			Into: into,
+		})
+		markFailClosed(plan, failClosed)
+		mlSteps = append(mlSteps, into)
+	}
+
+	if len(mlSteps) > 0 {
+		plan.Steps = append(plan.Steps, &GoComputation{
+			Function: FuncMLNarrow,
+			Input:    last,
+			Params:   map[string]any{"by": mlSteps, "fail_closed": failClosed},
+			Into:     "ml_narrowed",
+		})
+		last = "ml_narrowed"
+	}
+	return last
+}
+
+// markFailClosed flags the plan's last step — an ML condition — so the
+// executor treats a sample too small to compute on as matching nothing
+// instead of failing the run: a rule whose baseline cannot be learned yet
+// does not fire, and the rest of the program still runs.
+func markFailClosed(plan *QueryPlan, failClosed bool) {
+	if !failClosed {
+		return
+	}
+	if ml, ok := plan.Steps[len(plan.Steps)-1].(*MLComputation); ok {
+		ml.Params["fail_closed"] = true
+	}
+}
+
+// conditionReads lists the attributes a Filter's predicates read, following
+// `is` / derived-predicate references, so the executor can fetch them per row.
+func (p *planner) conditionReads(conds []ast.Condition) []string {
+	var out []string
+	add := func(n string) { out = append(out, n) }
+	for _, c := range conds {
+		p.walkReads(c, add, map[string]bool{})
+	}
+	return dedupe(out)
+}
+
 // planEnrich compiles an enrich block: select candidate records, then a
 // single enrich_mcp step that (per stale record) calls the MCP tool and
 // asserts the mapped response fields back. Staleness is evaluated in the
@@ -852,16 +910,7 @@ func (p *planner) planRule(b *ast.RuleBlock) *QueryPlan {
 		BindVars: qb.bindVars(),
 		Into:     "candidates",
 	})
-	last := "candidates"
-	if len(qb.goConditions) > 0 {
-		plan.Steps = append(plan.Steps, &Filter{
-			Input:      last,
-			Condition:  renderGoConditions(qb.goConditions),
-			Conditions: append([]ast.Condition(nil), qb.goConditions...),
-			Into:       "policy_candidates",
-		})
-		last = "policy_candidates"
-	}
+	last := p.appendNarrowingSteps(plan, qb, b.Name, "candidates", "policy_candidates", true)
 
 	// do: resolve the rule's action clauses against every matched row. The
 	// engine hands the result back; it executes nothing itself.

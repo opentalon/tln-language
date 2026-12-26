@@ -17,6 +17,14 @@ detect "Slow request" {
 Every evaluation walks the matched-row series and computes the percentile.
 Simple, always current, no infrastructure — but it pays that cost on each run.
 
+`learned_threshold` works in a `rule` selector too, narrowing the rows the
+rule's verdict and actions fire on. A rule fails closed: when the series is
+too short to compute a percentile, the rule matches nothing and the rest of
+the program still runs (a detect reports the short sample as an error).
+The percentile is computed over every row the selector matched, so run the
+program against one subject's facts when "low" should mean low for that
+subject.
+
 **Cached (precomputed)** — the `threshold` block:
 
 ```tln

@@ -309,7 +309,7 @@ func executeForDecisions(
 				dn.ILP = &n
 			}
 		case *planner.Filter:
-			flagged = applyFilterConditions(s.Conditions, flagged, entities, dn.Calc)
+			flagged = applyFilterConditions(s.Conditions, s.FailClosed, flagged, entities, dn.Calc)
 		}
 	}
 

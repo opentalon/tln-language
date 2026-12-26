@@ -366,10 +366,10 @@ func runOneTuned(
 			// Apply the deferred-to-Go conditions to each flagged row,
 			// using the shared constraint evaluator extended with
 			// BinaryExpr arithmetic. Conditions the evaluator can't
-			// resolve fall back to keeping the row (better to over-
-			// include than to silently drop everything when one expr
-			// shape isn't supported yet).
-			kept := applyFilterConditions(s.Conditions, flagged, entities, calcVars)
+			// resolve keep the row for detect (better to over-include
+			// than to silently drop everything when one expr shape isn't
+			// supported yet) and drop it for a rule, which fails closed.
+			kept := applyFilterConditions(s.Conditions, s.FailClosed, flagged, entities, calcVars)
 			flagged = kept
 			vars[s.Into] = kept
 			trace = append(trace, TraceStep{
@@ -627,16 +627,18 @@ func toEntityID(v any) (int, bool) {
 // (originally built for #23 constraint blocks) so there's one code
 // path for "per-row predicates over an entity's attrs."
 //
-// A row passes when every condition evaluates true. Evaluator errors
-// (unknown expression shape, missing attr, divide-by-zero) keep the
-// row, so a new clause type can't silently empty a result set —
-// failing open beats failing closed for the testrunner's audit role.
+// A row passes when every condition evaluates true. A condition over an
+// attribute the row lacks is false, as it is in the FactStore query.
+// Evaluator errors (unknown expression shape, divide-by-zero) keep the
+// row when failClosed is false, so a new clause type can't silently empty
+// a detect's result set; a rule sets failClosed and drops the row, so a
+// verdict never fires on a condition nobody could decide.
 // nowFunc supplies the evaluation instant for date/temporal conditions
 // (`today`, `older_than`, `approaching`) in the Filter step. Overridable
 // in tests for deterministic date logic.
 var nowFunc = func() time.Time { return time.Now().UTC() }
 
-func applyFilterConditions(conds []ast.Condition, flagged []int, entities map[int]*entity, calcVars map[string]float64) []int {
+func applyFilterConditions(conds []ast.Condition, failClosed bool, flagged []int, entities map[int]*entity, calcVars map[string]float64) []int {
 	if len(conds) == 0 {
 		return flagged
 	}
@@ -655,8 +657,12 @@ func applyFilterConditions(conds []ast.Condition, flagged []int, entities map[in
 		}
 		keep := true
 		for _, c := range conds {
-			ok, err := constraints.EvalConditionAt(c, row, now)
+			ok, err := constraints.EvalRowCondition(c, row, now)
 			if err != nil {
+				if failClosed {
+					keep = false
+					break
+				}
 				// Unsupported / unresolvable — fall back to keeping the
 				// row. The block_eval log surfaces the row count so a
 				// silent miss is still observable.
@@ -964,6 +970,11 @@ func narrowByML(reg *mlruntime.Registry, s *planner.MLComputation, flagged []int
 		Training: trainingRows(s, vars, entities),
 	})
 	if err != nil {
+		// A rule's ML condition fails closed, matching the executor: too
+		// little history means it does not fire.
+		if failClosed, _ := s.Params["fail_closed"].(bool); failClosed {
+			return nil, nil
+		}
 		// Sample too small — leave flagged unchanged so tests can still run
 		// against tiny fixtures without forcing a synthetic 12-week window.
 		return flagged, nil

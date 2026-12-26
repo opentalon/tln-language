@@ -224,6 +224,86 @@ func EvalConditionAt(c ast.Condition, record map[string]any, now time.Time) (boo
 	return evalConditionAt(c, record, now)
 }
 
+// EvalRowCondition is EvalConditionAt with the FactStore query's two-valued
+// semantics: a predicate over an attribute the record does not carry is
+// false rather than an error, so an enclosing `not` succeeds — the same
+// answer the condition gives when the planner pushes it into the query. The
+// executor's and the test runner's Filter steps use it, so a condition reads
+// the same whichever side of the query it lands on. Errors are left for
+// shapes the evaluator cannot handle.
+func EvalRowCondition(c ast.Condition, record map[string]any, now time.Time) (bool, error) {
+	switch cc := c.(type) {
+	case *ast.LogicalCondition:
+		left, err := EvalRowCondition(cc.Left, record, now)
+		if err != nil {
+			return false, err
+		}
+		right, err := EvalRowCondition(cc.Right, record, now)
+		if err != nil {
+			return false, err
+		}
+		switch cc.Op {
+		case "and":
+			return left && right, nil
+		case "or":
+			return left || right, nil
+		}
+		return false, fmt.Errorf("unknown logical operator %q", cc.Op)
+	case *ast.NotCondition:
+		ok, err := EvalRowCondition(cc.Inner, record, now)
+		if err != nil {
+			return false, err
+		}
+		return !ok, nil
+	}
+	if missingAttr(c, record) {
+		return false, nil
+	}
+	return evalConditionAt(c, record, now)
+}
+
+// missingAttr reports whether an atomic condition reads an attribute the
+// record does not carry.
+func missingAttr(c ast.Condition, record map[string]any) bool {
+	var exprs []ast.Expr
+	switch cc := c.(type) {
+	case *ast.CompareCondition:
+		exprs = []ast.Expr{cc.Left, cc.Right}
+	case *ast.MembershipCondition:
+		exprs = []ast.Expr{cc.Expr}
+	case *ast.StringMatchCondition:
+		exprs = []ast.Expr{cc.Subject}
+	case *ast.TemporalCondition:
+		exprs = []ast.Expr{cc.Subject}
+	}
+	for _, e := range exprs {
+		if exprMissingAttr(e, record) {
+			return true
+		}
+	}
+	return false
+}
+
+func exprMissingAttr(e ast.Expr, record map[string]any) bool {
+	switch ee := e.(type) {
+	case *ast.AttrExpr:
+		return record[ee.Name] == nil
+	case *ast.IdentExpr:
+		return record[ee.Name] == nil
+	case *ast.BinaryExpr:
+		return exprMissingAttr(ee.Left, record) || exprMissingAttr(ee.Right, record)
+	case *ast.UnaryExpr:
+		return exprMissingAttr(ee.Operand, record)
+	case *ast.CallExpr:
+		for _, a := range ee.Args {
+			if exprMissingAttr(a, record) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func evalExpr(e ast.Expr, record map[string]any, now time.Time) (any, error) {
 	switch ee := e.(type) {
 	case *ast.TodayExpr:
