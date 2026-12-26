@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
 	"strconv"
@@ -274,7 +275,7 @@ func flaggedRows(plan *planner.QueryPlan, vars map[string]any) [][]any {
 				}
 			}
 		case *planner.GoComputation:
-			if s.Function == planner.FuncAsOfIntersect {
+			if s.Function == planner.FuncAsOfIntersect || s.Function == planner.FuncMLNarrow {
 				if arr, ok := vars[s.Into].([][]any); ok {
 					rows = arr
 				}
@@ -380,7 +381,7 @@ func (e *Executor) execStep(ctx context.Context, step planner.PlanStep, vars map
 	case *planner.MLComputation:
 		return e.execMLComputation(s, vars)
 	case *planner.Filter:
-		return e.execFilter(s, vars)
+		return e.execFilter(ctx, s, vars)
 	case *planner.GraphSnapshot:
 		return e.execGraphSnapshot(ctx, s, vars)
 	case *planner.StateMachineStep:
@@ -591,6 +592,23 @@ func (e *Executor) execComputation(ctx context.Context, gc *planner.GoComputatio
 		withVar, _ := gc.Params["with"].(string)
 		other, _ := vars[withVar].([][]any)
 		vars[gc.Into] = intersectRowsByEntity(base, other)
+	case planner.FuncMLNarrow:
+		rows, _ := input.([][]any)
+		by, _ := gc.Params["by"].([]string)
+		failClosed, _ := gc.Params["fail_closed"].(bool)
+		for _, name := range by {
+			ids, ok := extractFlaggedIDs(vars[name])
+			if !ok {
+				// No per-row decision (a stub, or too little history).
+				// A rule matches nothing; detect keeps its candidates.
+				if failClosed {
+					rows = nil
+				}
+				continue
+			}
+			rows = filterRowsByID(rows, ids)
+		}
+		vars[gc.Into] = rows
 	default:
 		vars[gc.Into] = map[string]any{
 			"function": gc.Function,
@@ -870,7 +888,13 @@ func (e *Executor) execMLComputation(ml *planner.MLComputation, vars map[string]
 			Params: params,
 		})
 		if err != nil {
-			return StepResult{}, fmt.Errorf("ml %s: %w", ml.Function, err)
+			failClosed, _ := ml.Params["fail_closed"].(bool)
+			if !failClosed || !errors.Is(err, mlruntime.ErrSampleTooSmall) {
+				return StepResult{}, fmt.Errorf("ml %s: %w", ml.Function, err)
+			}
+			// A rule's ML condition with too little history matches
+			// nothing; ml_narrow drops every row.
+			results = nil
 		}
 		vars[ml.Into] = map[string]any{
 			"function": ml.Function,
@@ -897,15 +921,68 @@ func (e *Executor) execMLComputation(ml *planner.MLComputation, vars map[string]
 	}, nil
 }
 
-func (e *Executor) execFilter(f *planner.Filter, vars map[string]any) (StepResult, error) {
-	// Filters contain Go predicate expressions that need a proper evaluator.
-	// For now, pass through the input unfiltered.
-	vars[f.Into] = vars[f.Input]
+func (e *Executor) execFilter(ctx context.Context, f *planner.Filter, vars map[string]any) (StepResult, error) {
+	// Only a rule's Filter is evaluated here. A detect's still passes its
+	// input through: its `having` reads calculate scalars this executor
+	// doesn't reduce yet (wma), so evaluating it would drop rows that the
+	// test runner keeps.
+	if !f.FailClosed {
+		vars[f.Into] = vars[f.Input]
+		return StepResult{
+			Type:   "Filter",
+			Name:   f.Condition,
+			Output: vars[f.Into],
+		}, nil
+	}
+
+	rows, _ := vars[f.Input].([][]any)
+	var ids []int
+	for _, r := range rows {
+		if len(r) == 0 {
+			continue
+		}
+		if id, ok := toEntityID(r[0]); ok {
+			ids = append(ids, id)
+		}
+	}
+	_, flatByID := e.fetchActionRows(ctx, ids, f.Attrs)
+	now := e.now()
+
+	kept := make([][]any, 0, len(rows))
+	for _, r := range rows {
+		if len(r) == 0 {
+			continue
+		}
+		id, ok := toEntityID(r[0])
+		if ok && filterKeeps(f, flatByID[id], now) {
+			kept = append(kept, r)
+		}
+	}
+	vars[f.Into] = kept
 	return StepResult{
 		Type:   "Filter",
 		Name:   f.Condition,
-		Output: vars[f.Into],
+		Output: kept,
 	}, nil
+}
+
+// filterKeeps reports whether a row passes every condition of a Filter. A
+// condition the evaluator cannot decide drops the row when the Filter fails
+// closed (rules) and keeps it otherwise.
+func filterKeeps(f *planner.Filter, record map[string]any, now time.Time) bool {
+	for _, c := range f.Conditions {
+		ok, err := constraints.EvalRowCondition(c, record, now)
+		if err != nil {
+			if f.FailClosed {
+				return false
+			}
+			continue
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // Seed reads given blocks from a parsed .tln.test program and asserts
