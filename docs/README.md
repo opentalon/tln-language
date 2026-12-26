@@ -18,6 +18,8 @@
 - **[Untrusted servers](./untrusted.md)** — `untrusted "llm"`: attributes
   written from that server may be displayed but a compile error stops any
   rule, trigger, or ML block from deciding on them.
+- **[`tln verify`](./verify.md)** — bounded search for `block`/`allow` verdict
+  conflicts and dead rules, with a shrunk counterexample to paste into a test.
 - **[Defeasible reasoning](./defeasible.md)** — `strict` rules,
   `overrides`, priority-based conflict resolution.
 - **[Reactive rules](./reactive.md)** — `on change` / `on assert` /

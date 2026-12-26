@@ -150,6 +150,8 @@ type runConfig struct {
 	factStore FactStore
 	plugins   map[string]PluginFactory
 	env       EnvResolver
+
+	verifyBudget int
 }
 
 // PluginFactory builds a ToolResolver for one connector from its resolved
