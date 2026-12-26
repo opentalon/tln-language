@@ -121,6 +121,19 @@ func (p *parser) parseBlock() ast.Block {
 		return p.parseModuleBlock()
 	case lexer.TokenTest:
 		return p.parseTestBlock()
+	case lexer.TokenIdent:
+		// `attribute "name" TYPE ...` is recognised contextually rather than
+		// through a reserved keyword, so `attribute`, the type names and
+		// `self` stay usable as ordinary identifiers everywhere else.
+		if p.peek().Value == "attribute" && p.pos+1 < len(p.tokens) && p.tokens[p.pos+1].Type == lexer.TokenString {
+			if d := p.parseAttributeDecl(); d != nil {
+				return d
+			}
+			return nil
+		}
+		p.errorf("expected block keyword (detect, rule, recommend, ...), got %q", p.peek().Value)
+		p.synchronize()
+		return nil
 	default:
 		p.errorf("expected block keyword (detect, rule, recommend, ...), got %q", p.peek().Value)
 		p.synchronize()
@@ -1124,6 +1137,100 @@ func (p *parser) parseConstraintBlock() *ast.ConstraintBlock {
 
 	p.expect(lexer.TokenRBrace)
 	return b
+}
+
+// ─── attribute ────────────────────────────────────────────────────────────────
+
+// parseAttributeDecl reads a typed attribute declaration:
+//
+//	attribute "recovery.pct" number where self >= 0 and self <= 100
+//	attribute "day.type"     one_of ["quality", "steady", "rest"]
+//	attribute "checkin.sick" bool
+//
+// The declaration has no braces: it ends where the type (and optional
+// `where` refinement) ends. The refinement reuses the ordinary condition
+// grammar, with `self` parsing as a bare identifier.
+func (p *parser) parseAttributeDecl() *ast.AttributeDecl {
+	tok := p.advance() // attribute
+	d := &ast.AttributeDecl{Name: p.expectString(), Pos: ast.Pos{Line: tok.Line, Col: tok.Col}}
+	if !p.at(lexer.TokenIdent) {
+		p.errorf("attribute %q: expected a type (number, string, bool, date, one_of [...]), got %q", d.Name, p.peek().Value)
+		p.skipToBlockStart()
+		return nil
+	}
+	switch typ := p.peek().Value; typ {
+	case ast.AttrTypeNumber, ast.AttrTypeString, ast.AttrTypeBool, ast.AttrTypeDate:
+		p.advance()
+		d.Type = typ
+	case ast.AttrTypeOneOf:
+		p.advance()
+		d.Type = typ
+		d.OneOf = p.parseOneOfMembers(d.Name)
+	default:
+		p.errorf("attribute %q: unknown type %q (expected number, string, bool, date or one_of [...])", d.Name, typ)
+		p.skipToBlockStart()
+		return nil
+	}
+	if p.at(lexer.TokenWhere) {
+		p.advance()
+		d.Where = p.parseOrCondition()
+	}
+	return d
+}
+
+// parseOneOfMembers reads the `[lit, lit, ...]` list of a one_of type. Members
+// are literals only — strings, numbers (optionally negative) or booleans.
+func (p *parser) parseOneOfMembers(name string) []any {
+	if !p.expect(lexer.TokenLBracket) {
+		return nil
+	}
+	var out []any
+	for !p.at(lexer.TokenRBracket) && !p.at(lexer.TokenEOF) {
+		switch p.peek().Type {
+		case lexer.TokenComma:
+			p.advance()
+			continue
+		case lexer.TokenString:
+			out = append(out, p.advance().Value)
+		case lexer.TokenBool:
+			out = append(out, p.advance().Value == "true")
+		case lexer.TokenNumber, lexer.TokenMinus:
+			sign := 1.0
+			if p.at(lexer.TokenMinus) {
+				p.advance()
+				sign = -1
+			}
+			n, _ := strconv.ParseFloat(p.expectNumberStr(), 64)
+			out = append(out, sign*n)
+		default:
+			p.errorf("attribute %q: one_of members must be string, number or boolean literals, got %q", name, p.peek().Value)
+			p.advance()
+		}
+	}
+	p.expect(lexer.TokenRBracket)
+	return out
+}
+
+// skipToBlockStart recovers from an error in a brace-less declaration by
+// skipping to the next token that can begin a top-level block.
+func (p *parser) skipToBlockStart() {
+	for !p.atEOF() {
+		switch p.peek().Type {
+		case lexer.TokenDetect, lexer.TokenStrict, lexer.TokenRule, lexer.TokenRecommend,
+			lexer.TokenCombine, lexer.TokenDefine, lexer.TokenWorkflow, lexer.TokenPredict,
+			lexer.TokenForecast, lexer.TokenCluster, lexer.TokenClassify, lexer.TokenDecide,
+			lexer.TokenFind, lexer.TokenOn, lexer.TokenConstraint, lexer.TokenEnrich,
+			lexer.TokenCollect, lexer.TokenStateMachine, lexer.TokenThreshold,
+			lexer.TokenConnector, lexer.TokenDerive, lexer.TokenModel, lexer.TokenModule,
+			lexer.TokenTest:
+			return
+		case lexer.TokenIdent:
+			if p.peek().Value == "attribute" && p.pos+1 < len(p.tokens) && p.tokens[p.pos+1].Type == lexer.TokenString {
+				return
+			}
+		}
+		p.advance()
+	}
 }
 
 // ─── state_machine ────────────────────────────────────────────────────────────

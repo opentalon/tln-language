@@ -766,6 +766,12 @@ func coerceTime(v any) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// CoerceDate is the exported coerceTime: it accepts a time.Time or an
+// RFC 3339 / YYYY-MM-DD string and returns the day-truncated UTC date. The
+// typed-attribute checker uses it so a `date` attribute accepts exactly the
+// values the condition evaluator can compare chronologically.
+func CoerceDate(v any) (time.Time, bool) { return coerceTime(v) }
+
 // dateOnly truncates to midnight UTC so date-only values compare cleanly.
 func dateOnly(t time.Time) time.Time {
 	t = t.UTC()

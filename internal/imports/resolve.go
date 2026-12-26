@@ -336,6 +336,8 @@ func blockPos(b ast.Block) ast.Pos {
 		return bb.Pos
 	case *ast.UntrustedBlock:
 		return bb.Pos
+	case *ast.AttributeDecl:
+		return bb.Pos
 	}
 	return ast.Pos{}
 }

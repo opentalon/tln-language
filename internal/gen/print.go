@@ -155,6 +155,8 @@ func (p *printer) block(b ast.Block) {
 		p.module(b)
 	case *ast.TestBlock:
 		p.test(b)
+	case *ast.AttributeDecl:
+		p.attribute(b)
 	default:
 		p.line(fmt.Sprintf("// unsupported block type %T", b))
 	}
@@ -662,6 +664,34 @@ func (p *printer) on(b *ast.OnBlock) {
 	}
 	p.close()
 }
+
+// ─── attribute ──────────────────────────────────────────────────────────────
+
+func (p *printer) attribute(d *ast.AttributeDecl) {
+	p.line("attribute " + quote(d.Name) + " " + AttributeType(d))
+}
+
+// AttributeType renders a declaration's type and refinement — the part after
+// the attribute name, e.g. `number where self >= 0 and self <= 100` or
+// `one_of ["quality", "rest"]`. Diagnostics quote it so an error names the
+// declared type exactly as written.
+func AttributeType(d *ast.AttributeDecl) string {
+	s := d.Type
+	if d.Type == ast.AttrTypeOneOf {
+		parts := make([]string, len(d.OneOf))
+		for i, m := range d.OneOf {
+			parts[i] = valueStr(m)
+		}
+		s += " [" + strings.Join(parts, ", ") + "]"
+	}
+	if d.Where != nil {
+		s += " where " + condStr(d.Where)
+	}
+	return s
+}
+
+// Condition renders a condition back to source.
+func Condition(c ast.Condition) string { return condStr(c) }
 
 // ─── constraint ─────────────────────────────────────────────────────────────
 

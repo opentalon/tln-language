@@ -356,6 +356,16 @@ on change attr "current_stock" to 0 {
 on assert activity {
   detect "Defective item"
 }`,
+		"attribute_decls": `
+attribute "recovery.pct" number where self >= 0 and self <= 100
+attribute "day.type" one_of ["quality", "rest", -1, true]
+attribute "checkin.sick" bool
+attribute "athlete.name" string where self != ""
+attribute "due" date where self >= "2020-01-01" and self <= today + 30 days
+rule "X" {
+  for records where attr "recovery.pct" > 50
+  do set_day_type "day" "rest"
+}`,
 		"constraint_membership": `
 constraint "Valid status" {
   for records where type == "item"
