@@ -29,6 +29,7 @@ Block     = DetectBlock
           | DeriveBlock
           | ModelBlock
           | ModuleBlock
+          | UntrustedBlock
 
 (* ─── connector ──────────────────────────────────────────────────────────────── *)
 
@@ -40,6 +41,20 @@ Block     = DetectBlock
    argument. Sandboxed hosts (tln-plugin) deny env AND io entirely. *)
 ConnectorBlock = "connector" STRING "via" IDENT "{" { IDENT ConnectorValue } "}"
 ConnectorValue = ( "env" STRING ) | Expr
+
+(* ─── untrusted ────────────────────────────────────────────────────────────── *)
+
+(* untrusted marks a tool server as a taint source: "the LLM talks, it can't
+   decide". Every attribute an EnrichBlock writes (UpdateClause) from a call to
+   an untrusted server is tainted; an enrich whose Selector or MCPCall args read
+   a tainted attribute writes tainted attributes too (fixed point). The
+   validator rejects a *decision* read of a tainted attribute — any Condition
+   (selector / when / having / require, followed through `is "define"` and
+   derived-predicate references), ML features / trained_on / label_attr,
+   `on change attr` triggers — while *display* reads (label / reason / suggest
+   templates, `do` arguments, tool arguments) stay legal. Bodyless; may repeat.
+   The STRING must be non-empty. See docs/untrusted.md. *)
+UntrustedBlock = "untrusted" STRING
 
 (* ─── collect ────────────────────────────────────────────────────────────────── *)
 

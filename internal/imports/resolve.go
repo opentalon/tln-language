@@ -224,6 +224,11 @@ func findModuleFile(baseDir, moduleName string) (string, bool) {
 // name. Conflicts between two imports surface as warnings so the user
 // can decide whether to rename or remove.
 func dedupeByName(imported, caller []ast.Block, diags *diagnostic.List, basePath string, origin map[ast.Block]string) []ast.Block {
+	// `untrusted "x"` declarations are idempotent — a library and its caller
+	// may both mark the same server — so they bypass the name rules entirely.
+	var decls []ast.Block
+	imported, decls = splitUntrusted(imported, decls)
+	caller, decls = splitUntrusted(caller, decls)
 	byName := map[string]ast.Block{}
 	for _, b := range imported {
 		name := b.BlockName()
@@ -256,7 +261,8 @@ func dedupeByName(imported, caller []ast.Block, diags *diagnostic.List, basePath
 
 	// Preserve order: imports first (in walk order), then caller
 	// blocks. Skip names the caller redefined.
-	out := make([]ast.Block, 0, len(imported)+len(caller))
+	out := make([]ast.Block, 0, len(decls)+len(imported)+len(caller))
+	out = append(out, decls...)
 	callerNames := map[string]bool{}
 	for _, b := range caller {
 		callerNames[b.BlockName()] = true
@@ -275,6 +281,18 @@ func dedupeByName(imported, caller []ast.Block, diags *diagnostic.List, basePath
 	}
 	out = append(out, caller...)
 	return out
+}
+
+// splitUntrusted moves the UntrustedBlocks of blocks onto decls.
+func splitUntrusted(blocks, decls []ast.Block) (rest, out []ast.Block) {
+	for _, b := range blocks {
+		if _, ok := b.(*ast.UntrustedBlock); ok {
+			decls = append(decls, b)
+		} else {
+			rest = append(rest, b)
+		}
+	}
+	return rest, decls
 }
 
 // blockPos returns a block's source position so diagnostic lines can
@@ -315,6 +333,8 @@ func blockPos(b ast.Block) ast.Pos {
 	case *ast.ModelBlock:
 		return bb.Pos
 	case *ast.ModuleBlock:
+		return bb.Pos
+	case *ast.UntrustedBlock:
 		return bb.Pos
 	}
 	return ast.Pos{}

@@ -113,6 +113,8 @@ func (p *parser) parseBlock() ast.Block {
 		return p.parseConnectorBlock()
 	case lexer.TokenDerive:
 		return p.parseDeriveBlock()
+	case lexer.TokenUntrusted:
+		return p.parseUntrustedBlock()
 	case lexer.TokenModel:
 		return p.parseModelBlock()
 	case lexer.TokenModule:
@@ -1335,6 +1337,24 @@ func (p *parser) parseConnectorBlock() *ast.ConnectorBlock {
 	}
 	p.expect(lexer.TokenRBrace)
 	return b
+}
+
+// ─── untrusted ────────────────────────────────────────────────────────────────
+
+// parseUntrustedBlock reads `untrusted "server"`: a bodyless top-level
+// declaration marking a tool server as a taint source. The validator rejects
+// an empty name and enforces the decision/display split.
+func (p *parser) parseUntrustedBlock() *ast.UntrustedBlock {
+	tok := p.advance() // untrusted
+	if !p.at(lexer.TokenString) {
+		p.errorf("expected server name string after `untrusted`, got %q", p.peek().Value)
+		p.synchronize()
+		return nil
+	}
+	return &ast.UntrustedBlock{
+		Server: p.advance().Value,
+		Pos:    ast.Pos{Line: tok.Line, Col: tok.Col},
+	}
 }
 
 // ─── derive (derived predicates) ──────────────────────────────────────────────

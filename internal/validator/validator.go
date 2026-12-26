@@ -41,6 +41,7 @@ func Validate(file string, prog *ast.Program) diagnostic.List {
 	v.checkCalculate()
 	v.checkThresholds()
 	v.checkDerives()
+	v.checkUntrusted()
 	return v.diags
 }
 
@@ -417,6 +418,11 @@ func (v *validator) checkDuplicates() {
 		// unique-name rule (workflow/detect/recommend blocks still need it, as
 		// they ARE referenced by name).
 		if _, isOn := b.(*ast.OnBlock); isOn {
+			continue
+		}
+		// Repeated `untrusted "x"` declarations are harmless; checkUntrusted
+		// warns about them instead.
+		if _, isDecl := b.(*ast.UntrustedBlock); isDecl {
 			continue
 		}
 		name := b.BlockName()
@@ -1375,6 +1381,12 @@ func blockPos(b ast.Block) ast.Pos {
 	case *ast.ThresholdBlock:
 		return bb.Pos
 	case *ast.DeriveBlock:
+		return bb.Pos
+	case *ast.StateMachineBlock:
+		return bb.Pos
+	case *ast.ModelBlock:
+		return bb.Pos
+	case *ast.UntrustedBlock:
 		return bb.Pos
 	}
 	return ast.Pos{}

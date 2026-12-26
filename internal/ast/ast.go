@@ -511,6 +511,7 @@ func (*ConnectorBlock) blockNode()    {}
 func (*DeriveBlock) blockNode()       {}
 func (*ModelBlock) blockNode()        {}
 func (*ModuleBlock) blockNode()       {}
+func (*UntrustedBlock) blockNode()    {}
 
 func (b *DetectBlock) BlockName() string       { return b.Name }
 func (b *RuleBlock) BlockName() string         { return b.Name }
@@ -535,6 +536,10 @@ func (b *ConnectorBlock) BlockName() string    { return b.Name }
 func (b *DeriveBlock) BlockName() string       { return b.Name }
 func (b *ModelBlock) BlockName() string        { return b.Name }
 func (b *ModuleBlock) BlockName() string       { return "module " + b.Namespace }
+
+// BlockName is prefixed so a declaration never collides with a block named
+// after the same server (e.g. `enrich "llm"`).
+func (b *UntrustedBlock) BlockName() string { return "untrusted " + b.Server }
 
 // ModelBlock is a named ML model carrying inline fitted params (issue #13
 // ML-module system). v1 is a lazy kNN classifier: the "fitted" params are
@@ -644,6 +649,18 @@ type ConnectorBlock struct {
 	Name   string
 	Plugin string
 	Config map[string]Expr
+}
+
+// UntrustedBlock marks a tool server as untrusted: `untrusted "llm"`. Every
+// attribute an `enrich` writes from that server's results is tainted (and
+// taint propagates through enriches that read a tainted attribute). The
+// validator rejects any decision — a condition, a trigger, an ML feature or
+// label — that reads a tainted attribute; display uses (templates, `do`
+// arguments, tool arguments) stay legal. "The LLM talks, it can't decide."
+// See docs/untrusted.md.
+type UntrustedBlock struct {
+	Pos    Pos
+	Server string
 }
 
 // EnrichBlock refreshes stale facts from an MCP tool. It selects records

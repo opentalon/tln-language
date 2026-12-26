@@ -145,6 +145,8 @@ func (p *printer) block(b ast.Block) {
 		p.threshold(b)
 	case *ast.ConnectorBlock:
 		p.connector(b)
+	case *ast.UntrustedBlock:
+		p.line("untrusted " + quote(b.Server))
 	case *ast.DeriveBlock:
 		p.derive(b)
 	case *ast.ModelBlock:

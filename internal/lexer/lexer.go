@@ -218,7 +218,8 @@ const (
 	TokenLabelAttr // "label_attr <name>" — classify's training label column
 	TokenComputedFrom
 	TokenValidUntil
-	TokenDerive // "derive p(X) { ... }" — derived-predicate block
+	TokenDerive    // "derive p(X) { ... }" — derived-predicate block
+	TokenUntrusted // "untrusted \"server\"" — taint-source declaration
 
 	// Keywords — local imports (#19 follow-up)
 	TokenImport
@@ -400,6 +401,7 @@ var keywords = map[string]TokenType{
 	"computed_from":  TokenComputedFrom,
 	"valid_until":    TokenValidUntil,
 	"derive":         TokenDerive,
+	"untrusted":      TokenUntrusted,
 }
 
 type Token struct {
