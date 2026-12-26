@@ -2874,10 +2874,10 @@ func (p *parser) parsePrimary() ast.Expr {
 	case lexer.TokenContext:
 		p.advance()
 		p.expect(lexer.TokenDot)
-		field := p.expectIdent()
+		field := p.expectContextKey()
 		for p.at(lexer.TokenDot) {
 			p.advance()
-			field += "." + p.expectIdent()
+			field += "." + p.expectContextKey()
 		}
 		return &ast.ContextExpr{Field: field}
 
@@ -3161,6 +3161,16 @@ func (p *parser) expectIdent() string {
 	}
 	p.errorf("expected identifier, got %q", p.peek().Value)
 	return ""
+}
+
+// expectContextKey reads one segment of a `context.<key>` path. Keys are
+// host-chosen names, so any word is accepted — including ones tln reserves as
+// keywords elsewhere (`context.role`, `context.entity`, `context.user`).
+func (p *parser) expectContextKey() string {
+	if lexer.IsKeywordToken(p.peek()) {
+		return p.advance().Value
+	}
+	return p.expectIdent()
 }
 
 // isDurationUnit reports whether a token is a date-duration unit, so a

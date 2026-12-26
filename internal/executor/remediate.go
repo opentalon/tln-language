@@ -171,7 +171,7 @@ func (e *Executor) execActions(ctx context.Context, actions []ast.Action, row ma
 // A returned stop==true means the call failed and on_error chose fail, so
 // the row's remaining actions should be skipped; a non-nil error is fatal.
 func (e *Executor) fireMCP(ctx context.Context, call *ast.MCPCall, row map[string]any, g *remediateGate) (fired int, stop bool, err error) {
-	rctx := template.RenderContext{Row: row}
+	rctx := template.RenderContext{Row: row, Context: factstore.RunContext(ctx)}
 	args := make(map[string]any, len(call.Args))
 	for k, expr := range call.Args {
 		args[k] = resolveRemediateArg(expr, row, rctx)
@@ -486,10 +486,13 @@ func resolveRemediateArg(expr ast.Expr, row map[string]any, rctx template.Render
 			return val
 		}
 		return v.Name
+	case *ast.ContextExpr:
+		return navPath(rctx.Context, v.Field)
 	default:
 		// Arithmetic, string builtins, etc. — resolve through the shared
 		// value evaluator so MCP args support the full expression language.
-		if val, err := constraints.EvalExpr(expr, row, time.Now().UTC()); err == nil {
+		// The run context rides along so `concat(context.x, …)` resolves.
+		if val, err := constraints.EvalExpr(expr, withContextScope(row, rctx.Context), time.Now().UTC()); err == nil {
 			return val
 		}
 		return nil

@@ -10,7 +10,11 @@
 // this package is for authors of storage backends.
 package factstore
 
-import fs "github.com/opentalon/tln-language/internal/factstore"
+import (
+	"context"
+
+	fs "github.com/opentalon/tln-language/internal/factstore"
+)
 
 // Core contract. A backend implements FactStore; the optional interfaces are
 // probed with a type assertion by the runtime when present.
@@ -21,6 +25,10 @@ type (
 	TimeTraveler = fs.TimeTraveler
 	// Freshness is the optional staleness-reporting interface.
 	Freshness = fs.Freshness
+	// FreshnessContext is the optional ctx-aware staleness interface; the
+	// enrich staleness check prefers it over Freshness when a store
+	// implements it.
+	FreshnessContext = fs.FreshnessContext
 )
 
 // Query AST — what FactStore.Query receives and a backend translates.
@@ -70,3 +78,20 @@ func Var(name string) Term { return fs.Var(name) }
 
 // Lit builds a literal Term.
 func Lit(v any) Term { return fs.Lit(v) }
+
+// WithRunContext returns a copy of ctx carrying values as the run context —
+// what a program reads as `context.<key>` and what a backend reads with
+// [RunContext] / [ContextValue]. tln.Run sets it from tln.WithContext; hosts
+// calling a store directly (and tests) can set it themselves.
+func WithRunContext(ctx context.Context, values map[string]any) context.Context {
+	return fs.WithRunContext(ctx, values)
+}
+
+// RunContext returns the run context carried by ctx (nil when none). The map
+// is shared: treat it as read-only.
+func RunContext(ctx context.Context) map[string]any { return fs.RunContext(ctx) }
+
+// ContextValue returns one run-context value; ok is false when ctx carries no
+// run context or the key is absent. A backend that scopes by the key (e.g. a
+// tenant) must refuse the operation then — never fall back to a global scope.
+func ContextValue(ctx context.Context, key string) (any, bool) { return fs.ContextValue(ctx, key) }

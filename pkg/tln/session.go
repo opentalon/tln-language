@@ -46,7 +46,8 @@ type Session struct {
 	disp    *reactive.Dispatcher
 	unsub   func()
 	exec    *executor.Executor
-	pending []Firing // accumulator for the in-flight Assert/Retract call
+	runCtx  map[string]any // WithContext default; nil = none
+	pending []Firing       // accumulator for the in-flight Assert/Retract call
 }
 
 // NewSession compiles src and returns a Session ready to receive facts.
@@ -61,6 +62,9 @@ type Session struct {
 //     subscribes here, after hydration. Without it, a fresh empty store
 //     is used.
 //   - [WithFilename] labels diagnostics.
+//   - [WithContext] sets the default run context for every Assert /
+//     Retract / RunAll whose ctx does not already carry one
+//     (factstore.WithRunContext); fired blocks read it as `context.<key>`.
 //
 // The `when` clause on an on-block is restricted in this version to
 // comparisons of the event fields new_value / prev_value / entity
@@ -111,8 +115,9 @@ func NewSession(src string, opts ...Option) (*Session, error) {
 
 	s := &Session{
 		store: store,
-		plans: plans,
-		exec:  exec,
+		plans:  plans,
+		exec:   exec,
+		runCtx: cfg.runCtx,
 	}
 	s.disp = reactive.New(s.handle)
 	for _, on := range onBlocks {
@@ -132,7 +137,7 @@ func (s *Session) Assert(ctx context.Context, facts []Fact) ([]Firing, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pending = nil
-	if err := s.store.Assert(ctx, facts); err != nil {
+	if err := s.store.Assert(s.withRunContext(ctx), facts); err != nil {
 		return s.pending, err
 	}
 	return s.pending, nil
@@ -144,7 +149,7 @@ func (s *Session) Retract(ctx context.Context, p RetractPattern) ([]Firing, erro
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pending = nil
-	if err := s.store.Retract(ctx, p); err != nil {
+	if err := s.store.Retract(s.withRunContext(ctx), p); err != nil {
 		return s.pending, err
 	}
 	return s.pending, nil
@@ -156,11 +161,20 @@ func (s *Session) Retract(ctx context.Context, p RetractPattern) ([]Firing, erro
 func (s *Session) RunAll(ctx context.Context) (*Result, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	blocks, err := s.exec.RunAll(ctx, s.plans)
+	blocks, err := s.exec.RunAll(s.withRunContext(ctx), s.plans)
 	if err != nil {
 		return nil, err
 	}
 	return newResult(blocks), nil
+}
+
+// withRunContext applies the session's [WithContext] default to ctx unless
+// ctx already carries a run context, which then wins (per-call scoping).
+func (s *Session) withRunContext(ctx context.Context) context.Context {
+	if s.runCtx == nil || factstore.RunContext(ctx) != nil {
+		return ctx
+	}
+	return factstore.WithRunContext(ctx, s.runCtx)
 }
 
 // Snapshot returns the current store contents (entity id → attribute →

@@ -97,6 +97,7 @@ func (p *Program) Run(ctx context.Context, opts ...Option) (*Result, error) {
 	if needsFactStore(p.plans) && cfg.factStore == nil {
 		return nil, ErrRequiresFactStore
 	}
+	ctx = cfg.applyRunContext(ctx)
 
 	exec := executor.NewExecutor(cfg.factStore)
 	exec.Tools = effectiveResolver(cfg, p.prog)
@@ -150,7 +151,7 @@ func Seed(ctx context.Context, store FactStore, src string, opts ...Option) (int
 	}
 
 	exec := executor.NewExecutor(store)
-	return exec.Seed(ctx, prog)
+	return exec.Seed(cfg.applyRunContext(ctx), prog)
 }
 
 // effectiveResolver picks the tool resolver for a run (ADR 0012 two-mode

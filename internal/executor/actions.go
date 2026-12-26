@@ -82,6 +82,7 @@ func (e *Executor) ruleRows(ctx context.Context, input any, names []string) []ac
 	}
 
 	now := e.now()
+	runCtx := factstore.RunContext(ctx)
 	out := make([]actions.Row, 0, len(ids))
 	for _, id := range ids {
 		attrs := attrsByID[id]
@@ -95,6 +96,7 @@ func (e *Executor) ruleRows(ctx context.Context, input any, names []string) []ac
 				Row:           template.Row(flatByID[id]),
 				AggregateRows: agg,
 				Now:           now,
+				Context:       runCtx,
 			},
 		})
 	}

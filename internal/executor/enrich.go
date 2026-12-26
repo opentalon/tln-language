@@ -19,8 +19,8 @@ import (
 // the store. Records still within their freshness window are skipped, so
 // re-running enrich doesn't re-fetch fresh data.
 //
-// With no MCP caller wired the step is a no-op. When the store doesn't
-// implement Freshness, staleness can't be determined, so every candidate
+// With no MCP caller wired the step is a no-op. When the store implements
+// neither FreshnessContext nor Freshness, staleness can't be determined, so every candidate
 // is treated as stale (refresh) — the safe default.
 func (e *Executor) execEnrich(ctx context.Context, gc *planner.GoComputation, vars map[string]any) (any, error) {
 	call, _ := gc.Params["call"].(*ast.MCPCall)
@@ -47,14 +47,14 @@ func (e *Executor) execEnrich(ctx context.Context, gc *planner.GoComputation, va
 		ids = append(ids, id)
 	}
 
-	fresh, hasFreshness := e.Client.(factstore.Freshness)
+	lastWritten, hasFreshness := freshnessOf(ctx, e.Client)
 	cutoff := durationValue(staleAfter)
 	now := time.Now()
 	attrsByID := e.fetchEntityAttrs(ctx, ids, referencedAttrs([]ast.Action{&ast.MCPAction{Call: call}}))
 
 	refreshed := 0
 	for _, id := range ids {
-		if hasFreshness && !recordStale(fresh, id, updates, now, cutoff) {
+		if hasFreshness && !recordStale(lastWritten, id, updates, now, cutoff) {
 			continue // still fresh — skip the fetch
 		}
 
@@ -63,7 +63,7 @@ func (e *Executor) execEnrich(ctx context.Context, gc *planner.GoComputation, va
 			row = map[string]any{}
 		}
 		row["id"] = id
-		rctx := template.RenderContext{Row: row}
+		rctx := template.RenderContext{Row: row, Context: factstore.RunContext(ctx)}
 
 		if e.Tools == nil {
 			continue // no caller: stub
@@ -90,12 +90,29 @@ func (e *Executor) execEnrich(ctx context.Context, gc *planner.GoComputation, va
 	return summary, nil
 }
 
+// freshnessOf returns the store's last-written lookup bound to the run's
+// ctx. A store implementing [factstore.FreshnessContext] is asked with ctx
+// (so a store scoping by run context — e.g. per tenant — answers for the
+// right scope); otherwise the legacy ctx-free [factstore.Freshness] is used.
+// ok is false when the store reports neither.
+func freshnessOf(ctx context.Context, store FactStore) (func(recordID, attribute string) (time.Time, bool), bool) {
+	if fc, ok := store.(factstore.FreshnessContext); ok {
+		return func(recordID, attribute string) (time.Time, bool) {
+			return fc.LastWrittenContext(ctx, recordID, attribute)
+		}, true
+	}
+	if f, ok := store.(factstore.Freshness); ok {
+		return f.LastWritten, true
+	}
+	return nil, false
+}
+
 // recordStale reports whether any of the record's update-target
 // attributes is older than cutoff (or has no recorded write-time).
-func recordStale(fresh factstore.Freshness, id int, updates []ast.UpdateClause, now time.Time, cutoff time.Duration) bool {
+func recordStale(lastWritten func(recordID, attribute string) (time.Time, bool), id int, updates []ast.UpdateClause, now time.Time, cutoff time.Duration) bool {
 	rec := strconv.Itoa(id)
 	for _, u := range updates {
-		t, ok := fresh.LastWritten(rec, ":attr/"+u.Attr)
+		t, ok := lastWritten(rec, ":attr/"+u.Attr)
 		if !ok || now.Sub(t) > cutoff {
 			return true
 		}

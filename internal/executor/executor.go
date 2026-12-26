@@ -232,6 +232,15 @@ func (e *Executor) RunWithPresets(ctx context.Context, plan *planner.QueryPlan, 
 	for k, v := range presets {
 		result.Vars[k] = v
 	}
+	// The host's run context (tln.WithContext → factstore.WithRunContext)
+	// becomes the scope `context.<key>` resolves against in tool args,
+	// templates and guards. The same ctx reaches every FactStore call, so a
+	// store scoping by it (e.g. per tenant) sees exactly these values.
+	if _, preset := result.Vars[ContextVar]; !preset {
+		if rc := factstore.RunContext(ctx); rc != nil {
+			result.Vars[ContextVar] = rc
+		}
+	}
 
 	for _, step := range plan.Steps {
 		sr, err := e.execStep(ctx, step, result.Vars)
@@ -740,9 +749,13 @@ func resolveExprValue(expr ast.Expr, vars map[string]any) any {
 		// A string literal carrying `{…}` refs interpolates against the
 		// triggering record's row when one is present (reactive fire). With no
 		// row (plain workflow run) it passes through verbatim, as before.
+		// `{context.<key>}` refs render whenever the run carries a context.
 		if s, ok := e.Value.(string); ok && strings.IndexByte(s, '{') >= 0 {
 			if row, ok := vars[TriggerRowVar].(map[string]any); ok && len(row) > 0 {
-				return template.Render(ast.ParseTemplate(s), template.RenderContext{Row: template.Row(row)})
+				return template.Render(ast.ParseTemplate(s), template.RenderContext{Row: template.Row(row), Context: contextScope(vars)})
+			}
+			if rc := contextScope(vars); rc != nil && strings.Contains(s, "{context.") {
+				return template.Render(ast.ParseTemplate(s), template.RenderContext{Context: rc})
 			}
 		}
 		return e.Value
@@ -780,7 +793,7 @@ func resolveExprValue(expr ast.Expr, vars map[string]any) any {
 		}
 		return out
 	case *ast.ContextExpr:
-		return resolveStepField(vars, "context", e.Field)
+		return navPath(contextScope(vars), e.Field)
 	case *ast.IdentExpr:
 		return e.Name
 	default:
@@ -926,15 +939,34 @@ func (e *Executor) execFilter(ctx context.Context, f *planner.Filter, vars map[s
 	// input through: its `having` reads calculate scalars this executor
 	// doesn't reduce yet (wma), so evaluating it would drop rows that the
 	// test runner keeps.
+	//
+	// The exception is a condition on `context.<key>`: it scopes the block
+	// to what the host said this run is for, so it is always evaluated —
+	// fail closed — rather than silently passed through.
 	if !f.FailClosed {
-		vars[f.Into] = vars[f.Input]
-		return StepResult{
-			Type:   "Filter",
-			Name:   f.Condition,
-			Output: vars[f.Into],
-		}, nil
+		var ctxConds []ast.Condition
+		for _, c := range f.Conditions {
+			if readsContext(c) {
+				ctxConds = append(ctxConds, c)
+			}
+		}
+		if len(ctxConds) == 0 {
+			vars[f.Into] = vars[f.Input]
+			return StepResult{
+				Type:   "Filter",
+				Name:   f.Condition,
+				Output: vars[f.Into],
+			}, nil
+		}
+		return e.applyFilter(ctx, f, ctxConds, vars), nil
 	}
+	return e.applyFilter(ctx, f, f.Conditions, vars), nil
+}
 
+// applyFilter keeps the input rows that satisfy every condition in conds,
+// each evaluated against the row's attributes plus the run context. An
+// undecidable condition drops the row.
+func (e *Executor) applyFilter(ctx context.Context, f *planner.Filter, conds []ast.Condition, vars map[string]any) StepResult {
 	rows, _ := vars[f.Input].([][]any)
 	var ids []int
 	for _, r := range rows {
@@ -947,6 +979,7 @@ func (e *Executor) execFilter(ctx context.Context, f *planner.Filter, vars map[s
 	}
 	_, flatByID := e.fetchActionRows(ctx, ids, f.Attrs)
 	now := e.now()
+	runCtx := contextScope(vars)
 
 	kept := make([][]any, 0, len(rows))
 	for _, r := range rows {
@@ -954,7 +987,7 @@ func (e *Executor) execFilter(ctx context.Context, f *planner.Filter, vars map[s
 			continue
 		}
 		id, ok := toEntityID(r[0])
-		if ok && filterKeeps(f, flatByID[id], now) {
+		if ok && filterKeeps(conds, withContextScope(flatByID[id], runCtx), now) {
 			kept = append(kept, r)
 		}
 	}
@@ -963,22 +996,15 @@ func (e *Executor) execFilter(ctx context.Context, f *planner.Filter, vars map[s
 		Type:   "Filter",
 		Name:   f.Condition,
 		Output: kept,
-	}, nil
+	}
 }
 
-// filterKeeps reports whether a row passes every condition of a Filter. A
-// condition the evaluator cannot decide drops the row when the Filter fails
-// closed (rules) and keeps it otherwise.
-func filterKeeps(f *planner.Filter, record map[string]any, now time.Time) bool {
-	for _, c := range f.Conditions {
+// filterKeeps reports whether a row passes every condition. A condition the
+// evaluator cannot decide drops the row (fail closed).
+func filterKeeps(conds []ast.Condition, record map[string]any, now time.Time) bool {
+	for _, c := range conds {
 		ok, err := constraints.EvalRowCondition(c, record, now)
-		if err != nil {
-			if f.FailClosed {
-				return false
-			}
-			continue
-		}
-		if !ok {
+		if err != nil || !ok {
 			return false
 		}
 	}
