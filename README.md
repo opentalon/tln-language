@@ -706,6 +706,7 @@ test "Up-to-date service is not flagged" {
 |------|-------------|
 | `tln build` | Compile `.tln` files, report errors |
 | `tln test` | Run `.tln.test` files (supports `-run NAME`, `-v`, `--junit FILE`, dir walk) |
+| `tln verify` | Find `block`/`allow` verdict conflicts and dead rules, with a shrunk counterexample ([docs](docs/verify.md)) |
 | `tln repl` | Interactive REPL — assert facts, evaluate rules, trace execution |
 | `tln trace` | Step-by-step evaluation trace for debugging |
 | `tln mod` | Package manager (`init`, `add`, `tidy`, `verify`) |

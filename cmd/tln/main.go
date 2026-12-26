@@ -44,7 +44,7 @@ func main() {
 
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, "usage: tln [--log-format=text|json] [--log-level=debug|info|warn|error] <command> [args]")
-		fmt.Fprintln(os.Stderr, "commands: build, test, run, repl, trace, explain, why, mod, version")
+		fmt.Fprintln(os.Stderr, "commands: build, test, verify, run, repl, trace, explain, why, mod, version")
 		os.Exit(diagnostic.ExitUsage)
 	}
 
@@ -53,6 +53,8 @@ func main() {
 		runBuild()
 	case "test":
 		runTest()
+	case "verify":
+		runVerify()
 	case "run":
 		runExecute()
 	case "init":
