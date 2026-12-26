@@ -138,6 +138,15 @@ connector "inventory" via mcp {
   bearer env "INVENTORY_TOKEN"
   endpoint env "INVENTORY_ENDPOINT"
 }`,
+		"untrusted": `
+untrusted "llm"
+
+enrich "Explain" {
+  for records where type == "day"
+  stale_after 12 hours
+  tool "llm" "explain" { day_type attr "day.type" }
+  update attr "day.explanation" from result.text
+}`,
 		"connector_io_file": `
 connector "audit" via io {
   path "/var/log/tln/audit.log"

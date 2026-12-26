@@ -15,6 +15,9 @@
   ILP vs ACO; worked examples; combine block reference.
 - **[Actions](./actions.md)** — `do <verb> <args>` clauses on rules: what the
   engine hands the host to carry out, and the `did` / `did_not` test assertions.
+- **[Untrusted servers](./untrusted.md)** — `untrusted "llm"`: attributes
+  written from that server may be displayed but a compile error stops any
+  rule, trigger, or ML block from deciding on them.
 - **[Defeasible reasoning](./defeasible.md)** — `strict` rules,
   `overrides`, priority-based conflict resolution.
 - **[Reactive rules](./reactive.md)** — `on change` / `on assert` /
