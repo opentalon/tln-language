@@ -1,0 +1,154 @@
+// Test suite for training_coach.tln.
+//
+//   ./tln test examples/training_coach.tln examples/training_coach.tln.test
+//
+// Synthetic athlete-days only. No watch, no model, no agent.
+
+// ─── Safety floor ────────────────────────────────────────────────────────────
+
+test "Sick check-in turns the day into rest" {
+  given {
+    record 1 type "day"
+    attr 1 "checkin.sick" true
+
+    record 2 type "day"
+    attr 2 "checkin.sick" false
+  }
+
+  when rule "No training when sick"
+
+  expect {
+    flagged 1
+    not flagged 2
+    did 1 set_day_type "day" "rest"
+    did_not 2 set_day_type "day" "rest"
+  }
+}
+
+// ─── Personal recovery baseline ──────────────────────────────────────────────
+
+test "Recovery low for this athlete becomes a recovery day" {
+  given {
+    // 55% is low for an athlete whose p20 is 62%...
+    record 1 type "day"
+    attr 1 "recovery.pct" 55
+    attr 1 "baseline.recovery_p20" 62
+
+    // ...and normal for one whose p20 is 41%.
+    record 2 type "day"
+    attr 2 "recovery.pct" 55
+    attr 2 "baseline.recovery_p20" 41
+
+    // No baseline yet (new athlete): no recovery day from this rule.
+    record 3 type "day"
+    attr 3 "recovery.pct" 55
+  }
+
+  when rule "Poor recovery becomes a recovery day"
+
+  expect {
+    flagged 1
+    not flagged 2
+    not flagged 3
+    did 1 set_day_type "day" "recovery"
+  }
+}
+
+// ─── Sleep ───────────────────────────────────────────────────────────────────
+
+test "One short night against personal sleep need shortens the session" {
+  given {
+    // Short below 7 h for this athlete, slept 6.2 h.
+    record 1 type "day"
+    attr 1 "sleep.hours" 6.2
+    attr 1 "baseline.short_sleep_h" 7
+
+    // Short below 5.5 h for this athlete, slept 6.2 h — fine.
+    record 2 type "day"
+    attr 2 "sleep.hours" 6.2
+    attr 2 "baseline.short_sleep_h" 5.5
+
+    // No sleep data synced: an unset fact must not shorten anything.
+    record 3 type "day"
+    attr 3 "baseline.short_sleep_h" 7
+  }
+
+  when rule "One short night shortens the session"
+
+  expect {
+    flagged 1
+    not flagged 2
+    not flagged 3
+    did 1 scale_duration "day" 0.67
+  }
+}
+
+test "Two short nights keep the day in the recovery zone" {
+  given {
+    record 1 type "day"
+    attr 1 "sleep.short_nights_3d" 2
+
+    record 2 type "day"
+    attr 2 "sleep.short_nights_3d" 1
+  }
+
+  when rule "Two short nights stay in the recovery zone"
+
+  expect {
+    flagged 1
+    not flagged 2
+    did 1 set_intensity "day" "recovery_zone"
+  }
+}
+
+// ─── Agent gating ────────────────────────────────────────────────────────────
+
+test "Agent cannot add a hard session on a recovery day" {
+  given {
+    record 1 type "tool_call"
+    attr 1 "tool.name" "plan.add_session"
+    attr 1 "arg.intensity" "hard"
+    attr 1 "day.type" "recovery"
+
+    // Same call on a normal day is not blocked by this rule.
+    record 2 type "tool_call"
+    attr 2 "tool.name" "plan.add_session"
+    attr 2 "arg.intensity" "hard"
+    attr 2 "day.type" "quality"
+
+    // An easy session on a recovery day is fine.
+    record 3 type "tool_call"
+    attr 3 "tool.name" "plan.add_session"
+    attr 3 "arg.intensity" "easy"
+    attr 3 "day.type" "recovery"
+  }
+
+  when rule "No intense session on a recovery day"
+
+  expect {
+    flagged 1
+    not flagged 2
+    not flagged 3
+  }
+}
+
+test "Weekly load above the personal cap needs the athlete" {
+  given {
+    record 1 type "tool_call"
+    attr 1 "tool.name" "plan.set_weekly_load"
+    attr 1 "arg.load" 280
+    attr 1 "baseline.weekly_load_cap" 257
+
+    record 2 type "tool_call"
+    attr 2 "tool.name" "plan.set_weekly_load"
+    attr 2 "arg.load" 250
+    attr 2 "baseline.weekly_load_cap" 257
+  }
+
+  when rule "Raising the weekly load needs the athlete"
+
+  expect {
+    flagged 1
+    not flagged 2
+  }
+}

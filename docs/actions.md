@@ -212,6 +212,11 @@ succeed.
 built on `do` actions, with `examples/talooner_review.tln.test` covering the
 cases where rules must *not* fire.
 
+`examples/training_coach.tln` plans an athlete's day with `do` actions and
+gates an agent's tool calls with `block` / `allow` / `requires` verdicts; an
+LLM `enrich` only explains the decision. `examples/training_coach.tln.test`
+covers it.
+
 ## Verdicts: `block`, `allow`, `requires`
 
 A rule's outcome clause comes back the same way its `do` clauses do: as data

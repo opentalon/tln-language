@@ -1,0 +1,141 @@
+// Training coach: the rules decide, the LLM talks, the agent acts only
+// through verdicts.
+//
+//   ./tln build examples/training_coach.tln
+//   ./tln test  examples/training_coach.tln examples/training_coach.tln.test
+//
+// One record per athlete-day, type "day", built by the host from watch data
+// (sleep, recovery, load), the calendar and the morning check-in. One record
+// per agent tool call, type "tool_call": the model's arguments land under
+// `arg.*` and are untrusted claims; `tool.*` and `day.*` are host facts.
+//
+// Personalization: a nightly host job computes each athlete's baselines from
+// their own history (p20 recovery, sleep need, weekly load cap) and writes them
+// as `baseline.*` attrs. "Poor recovery" means poor for this person, not below
+// a population constant. `decide` runs against one athlete's fact scope, so it
+// learns only from that athlete's past days.
+//
+// The engine executes nothing. `do` actions and block/allow/requires verdicts
+// come back as data; the host applies them.
+
+// ─── Predicates ───────────────────────────────────────────────────────────────
+
+define "sick" {
+  attr "checkin.sick" == true
+}
+
+define "short_night" {
+  attr "sleep.hours" < attr "baseline.short_sleep_h"
+}
+
+define "two_short_nights" {
+  attr "sleep.short_nights_3d" >= 2
+}
+
+// Below this athlete's own 20th percentile over the last 60 days.
+define "poor_recovery" {
+  attr "recovery.pct" < attr "baseline.recovery_p20"
+}
+
+define "recovery_day" {
+  attr "day.type" in ["recovery", "rest"]
+}
+
+// ─── Safety floor — nothing learned or tenant-specific overrides this ─────────
+
+strict rule "No training when sick" {
+  for records where type == "day" and is "sick"
+  block "training"
+  do set_day_type "day" "rest"
+  reason "Sick check-in: no training today"
+  priority CRITICAL
+}
+
+// ─── Day planning ────────────────────────────────────────────────────────────
+
+rule "Poor recovery becomes a recovery day" {
+  for records where type == "day" and is "poor_recovery"
+  do set_day_type "day" "recovery"
+  reason "Recovery {attr.recovery.pct}% is low for you, so today is a recovery day"
+  priority HIGH
+}
+
+rule "Two short nights stay in the recovery zone" {
+  for records where type == "day" and is "two_short_nights"
+  overrides "One short night shortens the session"
+  do set_intensity "day" "recovery_zone"
+  reason "{attr.sleep.short_nights_3d} short nights in a row, keeping intensity in the recovery zone"
+  priority HIGH
+}
+
+rule "One short night shortens the session" {
+  for records where type == "day" and is "short_night"
+  do scale_duration "day" 0.67
+  do cap_effort "day" "no_max_attempts"
+  reason "Slept {attr.sleep.hours} h, session shortened by a third"
+  priority MEDIUM
+}
+
+rule "Missed session is not stacked" {
+  for records where type == "day" and attr "plan.missed_yesterday" == true
+  do drop_carryover "day"
+  reason "Yesterday's missed session is not added on top of today"
+  priority LOW
+}
+
+// ─── Agent gating — the agent proposes, the engine decides ───────────────────
+
+rule "No intense session on a recovery day" {
+  for records where type == "tool_call"
+    and attr "tool.name" == "plan.add_session"
+    and attr "arg.intensity" in ["hard", "max"]
+    and is "recovery_day"
+  block "plan.add_session"
+  reason "Today is a {attr.day.type} day; the agent cannot add a {attr.arg.intensity} session"
+  priority CRITICAL
+}
+
+rule "Swapping to equal or lower load is fine" {
+  for records where type == "tool_call"
+    and attr "tool.name" == "plan.swap_session"
+    and attr "arg.load" <= attr "day.planned_load"
+  allow "plan.swap_session"
+}
+
+rule "Raising the weekly load needs the athlete" {
+  for records where type == "tool_call"
+    and attr "tool.name" == "plan.set_weekly_load"
+    and attr "arg.load" > attr "baseline.weekly_load_cap"
+  requires approval from role "athlete"
+  reason "Weekly load {attr.arg.load} is above your cap of {attr.baseline.weekly_load_cap}"
+}
+
+// ─── Learned suggestion — kNN over this athlete's own past days ──────────────
+
+// Past days are labeled by outcome (completed, RPE, next-day recovery). Below
+// the confidence gate no suggestion is made and the rules above stand alone.
+decide "day_type" {
+  for records where type == "day" and attr "day.labeled" == false
+  choices ["quality", "steady", "eased", "recovery", "rest"]
+  features [attr "recovery.pct", attr "sleep.hours", attr "load.7d", attr "calendar.free_min"]
+  trained_on records where type == "day" and attr "day.labeled" == true
+  label_attr "day.outcome_type"
+  confidence >= 0.7
+}
+
+// ─── The LLM talks — after the decision, never instead of it ──────────────────
+
+// Explains a decision already made: it reads day.type, which the host sets
+// when it applies the actions above, and writes only day.explanation, which
+// no rule reads. Point the "llm" server at an EU-hosted model; only the
+// decision and a few numbers are sent.
+enrich "Explain the day" {
+  for records where type == "day" and attr "day.type" in ["recovery", "rest"]
+  stale_after 12 hours
+  tool "llm" "explain" {
+    day_type     attr "day.type"
+    recovery_pct attr "recovery.pct"
+    sleep_hours  attr "sleep.hours"
+  }
+  update attr "day.explanation" from result.text
+}
