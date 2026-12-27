@@ -22,7 +22,7 @@ func (e *Executor) RunCollect(ctx context.Context, b *ast.CollectBlock) (int, er
 	// collect args are literals (no per-row context); resolve against an
 	// empty row so string templates / literals evaluate.
 	row := map[string]any{}
-	rctx := template.RenderContext{Row: row}
+	rctx := template.RenderContext{Row: row, Context: factstore.RunContext(ctx)}
 	args := make(map[string]any, len(b.Call.Args))
 	for k, expr := range b.Call.Args {
 		args[k] = resolveRemediateArg(expr, row, rctx)

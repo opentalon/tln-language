@@ -12,10 +12,11 @@ touching the planner or executor. See [issue #14](https://github.com/opentalon/t
 type FactStore interface {
     Query(ctx context.Context, q Query) ([][]any, error)
     Assert(ctx context.Context, facts []Fact) error
+    Retract(ctx context.Context, p RetractPattern) error
 }
 ```
 
-Two methods. The planner emits structured `Query` values; backends
+Three methods. The planner emits structured `Query` values; backends
 respond with rows. The planner does not emit Datalog text or SQL or any
 backend-specific dialect — that is the backend's concern.
 
@@ -89,6 +90,51 @@ func (s *MyStore) Assert(ctx context.Context, facts []factstore.Fact) error {
 
 Wire it into `pkg/tln.WithFactStore(MyStore{...})` for embedded use,
 or behind a new `--store` value in `cmd/tln/main.go`.
+
+## Run context: scoping a store per run
+
+A host supplies a run's `context.*` values with `tln.WithContext(map[string]any{…})`
+(on `Run`, `Program.Run`, `RunWorkflow`, `Seed` and `NewSession`). The program
+reads them as `context.<key>` (spec §10), and the **same values ride on the
+`context.Context` passed into every FactStore call** — `Query`, `QueryAsOf`,
+`Assert`, `Retract` and `LastWrittenContext`, from every executor path (rule
+and detect queries, filters, enrich / collect / feedback / state-machine
+writes, time-travel reads, name resolution, reactive sessions).
+
+A backend reads them with the accessors in `pkg/factstore`:
+
+```go
+factstore.RunContext(ctx) map[string]any        // nil when the run carries none
+factstore.ContextValue(ctx, key) (any, bool)    // one value; ok=false when absent
+factstore.WithRunContext(ctx, values) context.Context // set it (hosts calling a store directly, tests)
+```
+
+This lets a multi-tenant server keep **one** store and **one** connection pool:
+each run names its tenant (e.g. `athlete_id`), and the store scopes every read
+and write to it. A store configured to take a scope from the run context must
+**fail closed** — refuse the operation when the key is absent or empty —
+never fall back to a global or empty scope.
+
+`tln.WithContext` replaces any run context the incoming ctx already carries;
+without it, a run context the host set on ctx with `factstore.WithRunContext`
+applies as-is. A `Session` built with `WithContext` uses it as the default for
+each `Assert` / `Retract` / `RunAll` whose ctx carries none.
+
+## Optional interfaces
+
+The runtime type-asserts for these; a store implements whichever it can answer.
+
+| Interface | Method | Used by |
+| --------- | ------ | ------- |
+| `TimeTraveler` | `QueryAsOf(ctx, q, asOf) ([][]any, error)` | `was ( … ) N <unit> ago` |
+| `FreshnessContext` | `LastWrittenContext(ctx, recordID, attribute) (time.Time, bool)` | `enrich … stale_after` |
+| `Freshness` | `LastWritten(recordID, attribute) (time.Time, bool)` | `enrich … stale_after` (legacy) |
+
+The enrich staleness check prefers `FreshnessContext` when a store implements
+it, so a store scoping by run context answers for the run's scope. `Freshness`
+keeps working unchanged for stores that don't scope per run; a store that does
+should make its ctx-free `LastWritten` report `false` ("unknown" — the record
+is refreshed) rather than guess a scope.
 
 ## Helpful affordances
 

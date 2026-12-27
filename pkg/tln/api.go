@@ -9,6 +9,7 @@ import (
 	"github.com/opentalon/tln-language/internal/actions"
 	"github.com/opentalon/tln-language/internal/diagnostic"
 	"github.com/opentalon/tln-language/internal/executor"
+	"github.com/opentalon/tln-language/internal/factstore"
 	"github.com/opentalon/tln-language/internal/lexer"
 	"github.com/opentalon/tln-language/internal/parser"
 	"github.com/opentalon/tln-language/internal/planner"
@@ -150,6 +151,7 @@ type runConfig struct {
 	factStore FactStore
 	plugins   map[string]PluginFactory
 	env       EnvResolver
+	runCtx    map[string]any // set by WithContext; nil = not set
 
 	verifyBudget int
 }
@@ -213,6 +215,39 @@ func WithQueue(q Queue) Option {
 	return func(cfg *runConfig) { cfg.queue = q }
 }
 
+// WithContext supplies the run's `context.*` values — the map a program
+// reads as `context.<key>` in tool args, templates, workflow `when` guards
+// and rule / detect selectors. The same values ride on the Go
+// context.Context handed to every FactStore call, where a backend reads them
+// with factstore.ContextValue — e.g. a multi-tenant store taking its tenant
+// from `context.athlete_id`, so one store and one connection pool serve
+// every tenant, each run scoped to the one it names.
+//
+// Accepted by [Run], [Program.Run], [RunWorkflow], [Seed] and [NewSession]
+// (where it is the default for every Assert / Retract / RunAll whose ctx
+// does not already carry a run context). It replaces any run context the
+// ctx passed in already carries (factstore.WithRunContext). The map is
+// copied; nil or empty means "a run with no context values", which a store
+// scoping by context must refuse.
+func WithContext(values map[string]any) Option {
+	return func(cfg *runConfig) {
+		cfg.runCtx = make(map[string]any, len(values))
+		for k, v := range values {
+			cfg.runCtx[k] = v
+		}
+	}
+}
+
+// applyRunContext returns ctx carrying the run context set by [WithContext],
+// or ctx unchanged when the option was not given (so a run context the host
+// put on ctx itself still applies).
+func (cfg *runConfig) applyRunContext(ctx context.Context) context.Context {
+	if cfg.runCtx == nil {
+		return ctx
+	}
+	return factstore.WithRunContext(ctx, cfg.runCtx)
+}
+
 // WithFilename labels diagnostics with this filename. Defaults to
 // "<workflow>". Purely cosmetic — affects error messages only.
 func WithFilename(name string) Option {
@@ -270,6 +305,7 @@ func RunWorkflow(ctx context.Context, src string, opts ...Option) (*Result, erro
 		return nil, ErrRequiresFactStore
 	}
 
+	ctx = cfg.applyRunContext(ctx)
 	exec := &executor.Executor{
 		Tools:        effectiveResolver(cfg, prog),
 		ConfirmHook:  cfg.confirm,

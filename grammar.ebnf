@@ -688,7 +688,13 @@ StringBuiltin = "upper" | "lower" | "trim" | "length" | "substring"
 
 AttrRef     = "attr" STRING
 
-ContextRef  = "context" "." IDENT
+ContextRef  = "context" "." ContextKey { "." ContextKey }
+
+(* A context key is any word, reserved ones included (`context.role`,
+   `context.entity`) — keys are host-chosen names, so a word the lexer reads
+   as a keyword is accepted here as a plain name. Dotted segments navigate a
+   nested value (`context.user.email`). *)
+ContextKey  = IDENT   (* keywords allowed *)
 
 StepRef     = "step" "(" STRING ")" "." IDENT { "." IDENT }
                 [ "." "map" "(" IDENT ")" ]

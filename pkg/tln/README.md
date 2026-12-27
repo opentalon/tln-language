@@ -72,6 +72,7 @@ result, err := tln.Run(ctx, src, tln.WithFactStore(myStore))
 | `WithConfirmHook(ConfirmationHook)` | Per-step gate. Return `false` to skip the step; the step result is recorded as `{"status":"skipped","reason":"confirmation_denied"}`. |
 | `WithFilename(name)` | Labels diagnostics with this filename. Defaults to `"<workflow>"` for `RunWorkflow`, `"<tln>"` for `Run`, `"<seed>"` for `Seed`. |
 | `WithFactStore(s FactStore)` | (`Run`/`Seed`) Installs a FactStore — required for programs with `detect` / query blocks. |
+| `WithContext(map[string]any)` | (`Run`/`Program.Run`/`RunWorkflow`/`Seed`/`NewSession`) The run's `context.*` values. The program reads them as `context.<key>`; the same values ride on the ctx of every FactStore call (`factstore.ContextValue`), so a store can scope per run — e.g. per tenant. |
 | `WithDatalevinURL(url)` | (`Run`/`Seed`) Sugar over `WithFactStore` — constructs the default Datalevin HTTP client and Health-checks it on first store access. |
 
 ### Fired actions

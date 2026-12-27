@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/opentalon/tln-language/internal/ast"
+	"github.com/opentalon/tln-language/internal/factstore"
 	tlnlog "github.com/opentalon/tln-language/internal/log"
 	"github.com/opentalon/tln-language/internal/planner"
 	"github.com/opentalon/tln-language/internal/template"
@@ -78,7 +79,7 @@ func (e *Executor) execDecideModel(ctx context.Context, gc *planner.GoComputatio
 			row = map[string]any{}
 		}
 		row["id"] = id
-		rctx := template.RenderContext{Row: row}
+		rctx := template.RenderContext{Row: row, Context: factstore.RunContext(ctx)}
 		state := fmt.Sprint(resolveRemediateArg(askExpr, row, rctx))
 
 		start := time.Now()

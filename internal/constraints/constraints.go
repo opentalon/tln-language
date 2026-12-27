@@ -377,6 +377,16 @@ func evalExpr(e ast.Expr, record map[string]any, now time.Time) (any, error) {
 		// before evaluating the guard; navigate it the same way the executor
 		// resolves step("name").field elsewhere.
 		return resolveStepField(stepScope(record), ee.StepName, ee.Field), nil
+	case *ast.ContextExpr:
+		// `context.<key>` — a value the host supplied for this run. The
+		// executor injects the run context under ContextScopeKey (selector
+		// filters, MCP-arg expressions) or as the "context" step result in
+		// the block scope (workflow guards). Absent → nil, so a comparison
+		// against a missing context value is false, never a wildcard.
+		if cm, ok := record[ContextScopeKey].(map[string]any); ok {
+			return navigatePath(cm, ee.Field), nil
+		}
+		return resolveStepField(stepScope(record), "context", ee.Field), nil
 	case *ast.MapExpr:
 		// `step("x").items.map(id)` — resolve the source (a StepResultExpr,
 		// handled above) then project the field from each element.
@@ -415,6 +425,12 @@ func evalExpr(e ast.Expr, record map[string]any, now time.Time) (any, error) {
 // step("name").result operands. It uses a NUL prefix so it can never collide
 // with a real record attribute name.
 const StepScopeKey = "\x00step_scope"
+
+// ContextScopeKey is the reserved record slot under which a caller injects
+// the run context (the host-supplied `context.*` map) so a condition or
+// expression can resolve `context.<key>`. NUL-prefixed like StepScopeKey so
+// it never collides with a record attribute.
+const ContextScopeKey = "\x00context_scope"
 
 // stepScope returns the injected variable scope, or nil when the record was
 // built without one (every non-workflow evaluation path — constraints,

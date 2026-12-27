@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/opentalon/tln-language/internal/ast"
+	"github.com/opentalon/tln-language/internal/factstore"
 	tlnlog "github.com/opentalon/tln-language/internal/log"
 	"github.com/opentalon/tln-language/internal/template"
 )
@@ -77,7 +78,7 @@ func retryCount(oe *ast.OnErrorClause) int {
 // logMCPError interpolates a LogErrorAction's message against the row
 // context plus {error} and writes it at warn level.
 func logMCPError(ctx context.Context, a *ast.LogErrorAction, row map[string]any, cause error) {
-	rc := template.RenderContext{Row: rowWithError(row, cause)}
+	rc := template.RenderContext{Row: rowWithError(row, cause), Context: factstore.RunContext(ctx)}
 	tlnlog.Default().WarnContext(ctx, template.Render(a.Message, rc), "source", "mcp_on_error")
 }
 

@@ -669,3 +669,11 @@ func (s *scanner) skipWhitespace() {
 func (s *scanner) emit(tt TokenType, value string, line, col int) {
 	s.tokens = append(s.tokens, Token{Type: tt, Value: value, Line: line, Col: col})
 }
+
+// IsKeywordToken reports whether t is a reserved word — a token lexed from
+// an identifier-shaped word that tln reserves (`role`, `entity`, …), as
+// opposed to a string or number literal that happens to spell one.
+func IsKeywordToken(t Token) bool {
+	tt, ok := keywords[t.Value]
+	return ok && tt == t.Type
+}
