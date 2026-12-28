@@ -45,6 +45,10 @@ func TestSession_AssertRejectsFactViolatingDeclaration(t *testing.T) {
 	if len(typeErr.Violations) != 2 {
 		t.Fatalf("want 2 violations, got %v", typeErr.Violations)
 	}
+	if v := typeErr.Facts; len(v) != 2 || v[0].RecordID != "1" || v[0].Attribute != "status" || v[0].Value != "actve" ||
+		v[1].RecordID != "2" || v[1].Attribute != ":attr/current_stock" || !strings.Contains(v[1].Reason, "violates the refinement") {
+		t.Fatalf("structured violations = %+v", v)
+	}
 	msg := err.Error()
 	for _, want := range []string{
 		`record "1": attribute "status" is declared one_of ["active", "retired"]: string "actve" is not one of its values`,

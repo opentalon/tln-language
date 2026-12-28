@@ -14,6 +14,7 @@ package attrtypes
 import (
 	"fmt"
 	"math"
+	"reflect"
 	"strings"
 	"time"
 
@@ -28,19 +29,34 @@ const SelfName = "self"
 // Schema indexes a program's attribute declarations by attribute name.
 type Schema map[string]*ast.AttributeDecl
 
-// FromBlocks collects the attribute declarations among blocks. When an
+// FromBlocks collects the attribute declarations among blocks, including
+// those inside a `module`: an attribute name is a fact key, global to the
+// program, so a module's declaration keeps its unqualified name. When an
 // attribute is declared twice the first declaration wins; the validator
 // reports the duplicate.
 func FromBlocks(blocks []ast.Block) Schema {
 	s := Schema{}
-	for _, b := range blocks {
-		if d, ok := b.(*ast.AttributeDecl); ok {
-			if _, dup := s[d.Name]; !dup {
-				s[d.Name] = d
-			}
+	for _, d := range Decls(blocks) {
+		if _, dup := s[d.Name]; !dup {
+			s[d.Name] = d
 		}
 	}
 	return s
+}
+
+// Decls returns every attribute declaration among blocks, in source order,
+// descending into modules.
+func Decls(blocks []ast.Block) []*ast.AttributeDecl {
+	var out []*ast.AttributeDecl
+	for _, b := range blocks {
+		switch bb := b.(type) {
+		case *ast.AttributeDecl:
+			out = append(out, bb)
+		case *ast.ModuleBlock:
+			out = append(out, Decls(bb.Members)...)
+		}
+	}
+	return out
 }
 
 // Lookup returns the declaration for a fact attribute, or nil when the
@@ -114,30 +130,82 @@ func TypeError(d *ast.AttributeDecl, v any) error {
 }
 
 // Check validates one value against a declaration: its kind, one_of
-// membership, then the `where` refinement. A list value is checked element
-// by element, so a list-valued attribute declared `string` must hold only
-// strings. Returns nil when the value conforms.
+// membership, then the `where` refinement. A list value (a slice or array
+// of any element type) is checked element by element, so a list-valued
+// attribute declared `string` must hold only strings. Returns nil when the
+// value conforms.
 func Check(d *ast.AttributeDecl, v any) error {
-	switch list := v.(type) {
-	case []any:
-		for _, e := range list {
-			if err := checkScalar(d, e); err != nil {
-				return err
-			}
-		}
-		return nil
-	case []string:
-		for _, e := range list {
-			if err := checkScalar(d, e); err != nil {
+	return check(d, v, true)
+}
+
+// CheckStatic is Check for the validator: a refinement that reads `today`
+// or `now()` is skipped, because whether a literal satisfies it depends on
+// the day the program runs, not the day it compiles. Kind and one_of
+// membership are still checked.
+func CheckStatic(d *ast.AttributeDecl, v any) error {
+	return check(d, v, !TimeDependent(d))
+}
+
+func check(d *ast.AttributeDecl, v any, refine bool) error {
+	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
+		for i := 0; i < rv.Len(); i++ {
+			if err := checkScalar(d, rv.Index(i).Interface(), refine); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-	return checkScalar(d, v)
+	return checkScalar(d, v, refine)
 }
 
-func checkScalar(d *ast.AttributeDecl, v any) error {
+// TimeDependent reports whether a declaration's refinement reads the clock
+// (`today`, `now()`, `days_until(...)`).
+func TimeDependent(d *ast.AttributeDecl) bool {
+	found := false
+	var expr func(e ast.Expr)
+	expr = func(e ast.Expr) {
+		switch ee := e.(type) {
+		case *ast.TodayExpr:
+			found = true
+		case *ast.UnaryExpr:
+			expr(ee.Operand)
+		case *ast.BinaryExpr:
+			expr(ee.Left)
+			expr(ee.Right)
+		case *ast.CallExpr:
+			if ee.Func == "now" || ee.Func == "days_until" {
+				found = true
+			}
+			for _, a := range ee.Args {
+				expr(a)
+			}
+		}
+	}
+	var cond func(c ast.Condition)
+	cond = func(c ast.Condition) {
+		switch cc := c.(type) {
+		case *ast.LogicalCondition:
+			cond(cc.Left)
+			cond(cc.Right)
+		case *ast.NotCondition:
+			cond(cc.Inner)
+		case *ast.CompareCondition:
+			expr(cc.Left)
+			expr(cc.Right)
+		case *ast.MembershipCondition:
+			expr(cc.Expr)
+			for _, m := range cc.Members {
+				expr(m)
+			}
+		}
+	}
+	if d.Where != nil {
+		cond(d.Where)
+	}
+	return found
+}
+
+func checkScalar(d *ast.AttributeDecl, v any, refine bool) error {
 	if v == nil {
 		return fmt.Errorf("%s, got no value", Describe(d))
 	}
@@ -152,7 +220,7 @@ func checkScalar(d *ast.AttributeDecl, v any) error {
 		}
 		return fmt.Errorf("%s: %s is not one of its values", Describe(d), render(v))
 	}
-	if d.Where == nil {
+	if d.Where == nil || !refine {
 		return nil
 	}
 	ok, err := constraints.EvalConditionAt(d.Where, map[string]any{SelfName: normalize(d, v)}, time.Now().UTC())

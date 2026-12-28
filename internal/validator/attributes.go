@@ -5,23 +5,22 @@ import (
 
 	"github.com/opentalon/tln-language/internal/ast"
 	"github.com/opentalon/tln-language/internal/attrtypes"
+	"github.com/opentalon/tln-language/internal/constraints"
 	"github.com/opentalon/tln-language/internal/gen"
 )
 
 // ─── Typed attribute declarations ─────────────────────────────────────────────
 
 // checkAttributes validates `attribute "name" TYPE [where ...]` declarations
-// and every condition that reads a declared attribute. Conditions over
-// undeclared attributes are untouched, so a program without declarations
-// validates exactly as before. Only conditions are checked — `do` arguments
-// and `reason` templates are not. See docs/attributes.md.
+// and every condition that reads a declared attribute, as `attr "x"` or as
+// a bare identifier. Conditions over undeclared attributes are untouched, so
+// a program without declarations validates exactly as before. Only
+// conditions are checked — `do` arguments and `reason` templates are not.
+// Declarations and blocks inside a `module` are included. See
+// docs/attributes.md.
 func (v *validator) checkAttributes() {
 	schema := attrtypes.Schema{}
-	for _, b := range v.prog.Blocks {
-		d, ok := b.(*ast.AttributeDecl)
-		if !ok {
-			continue
-		}
+	for _, d := range attrtypes.Decls(v.prog.Blocks) {
 		if prev, dup := schema[d.Name]; dup {
 			v.errAt(d.Pos, fmt.Sprintf("attribute %q is declared more than once (first declared at line %d)", d.Name, prev.Pos.Line),
 				"keep a single declaration per attribute")
@@ -33,15 +32,23 @@ func (v *validator) checkAttributes() {
 	if len(schema) == 0 {
 		return
 	}
-	ref := func(e ast.Expr) *ast.AttributeDecl {
-		if a, ok := e.(*ast.AttrExpr); ok {
-			return schema[a.Name]
-		}
-		return nil
-	}
-	for _, b := range v.prog.Blocks {
+	for _, b := range flattenModules(v.prog.Blocks) {
 		pos := blockPos(b)
 		ctx := fmt.Sprintf("in %q", b.BlockName())
+		bound := boundNames(b)
+		ref := func(e ast.Expr) *ast.AttributeDecl {
+			switch ee := e.(type) {
+			case *ast.AttrExpr:
+				return schema[ee.Name]
+			case *ast.IdentExpr:
+				// A bare identifier reads the attribute of that name
+				// unless the block binds the name itself.
+				if !bound[ee.Name] {
+					return schema[ee.Name]
+				}
+			}
+			return nil
+		}
 		walkTypedConditions(b, func(c ast.Condition) {
 			v.checkTypedCondition(pos, ctx, c, ref)
 		})
@@ -50,7 +57,7 @@ func (v *validator) checkAttributes() {
 		if on, ok := b.(*ast.OnBlock); ok && on.ToValue != nil {
 			if d := schema[on.Attr]; d != nil {
 				if val, ok := staticValue(on.ToValue); ok {
-					if err := attrtypes.Check(d, val); err != nil {
+					if err := attrtypes.CheckStatic(d, val); err != nil {
 						v.errAt(on.Pos, fmt.Sprintf("%s: the change target can never occur: %v", ctx, err), "")
 					}
 				}
@@ -103,6 +110,29 @@ func (v *validator) checkRefinement(d *ast.AttributeDecl) {
 		}
 	})
 	if !shapeOK {
+		return
+	}
+	// A call the evaluator does not know would make every later check of
+	// the attribute fail, so reject it here.
+	callsOK := true
+	walkCond(d.Where, func(c ast.Condition) {
+		var exprs []ast.Expr
+		switch cc := c.(type) {
+		case *ast.CompareCondition:
+			exprs = []ast.Expr{cc.Left, cc.Right}
+		case *ast.MembershipCondition:
+			exprs = append([]ast.Expr{cc.Expr}, cc.Members...)
+		}
+		for _, e := range exprs {
+			walkCalls(e, func(call *ast.CallExpr) {
+				if err := constraints.CheckCall(call.Func, len(call.Args)); err != nil {
+					callsOK = false
+					v.errAt(d.Pos, fmt.Sprintf("%s: %v", ctx, err), "")
+				}
+			})
+		}
+	})
+	if !callsOK {
 		return
 	}
 	// Type-check the refinement's literals by treating `self` as a reference
@@ -173,7 +203,7 @@ func (v *validator) checkTypedCondition(pos ast.Pos, ctx string, c ast.Condition
 			if !ok {
 				continue
 			}
-			if err := attrtypes.Check(d, val); err != nil {
+			if err := attrtypes.CheckStatic(d, val); err != nil {
 				v.errAt(pos, fmt.Sprintf("%s: `%s` lists a value the attribute can never hold: %v", ctx, gen.Condition(c), err), "")
 			}
 		}
@@ -204,7 +234,7 @@ func (v *validator) checkAgainst(pos ast.Pos, ctx string, c ast.Condition, d *as
 	}
 	switch op {
 	case "==", "!=":
-		if err := attrtypes.Check(d, val); err != nil {
+		if err := attrtypes.CheckStatic(d, val); err != nil {
 			verdict := "can never be true"
 			if op == "!=" {
 				verdict = "is always true"
@@ -277,9 +307,88 @@ func isDateExpr(e ast.Expr) bool {
 	return false
 }
 
+// walkCalls visits every function call in e.
+func walkCalls(e ast.Expr, fn func(*ast.CallExpr)) {
+	switch ee := e.(type) {
+	case *ast.UnaryExpr:
+		walkCalls(ee.Operand, fn)
+	case *ast.BinaryExpr:
+		walkCalls(ee.Left, fn)
+		walkCalls(ee.Right, fn)
+	case *ast.CallExpr:
+		fn(ee)
+		for _, a := range ee.Args {
+			walkCalls(a, fn)
+		}
+	}
+}
+
+// boundNames returns the identifiers a block binds itself — `self`,
+// calculate results and for-each variables — which a bare identifier in
+// its conditions refers to instead of an attribute.
+func boundNames(b ast.Block) map[string]bool {
+	out := map[string]bool{attrtypes.SelfName: true}
+	var calcs []ast.CalculateClause
+	var rem *ast.RemediateClause
+	switch bb := b.(type) {
+	case *ast.DetectBlock:
+		calcs, rem = bb.Calculate, bb.Remediate
+		if bb.Recommend != nil {
+			calcs = append(calcs, bb.Recommend.Calculate...)
+		}
+	case *ast.RecommendBlock:
+		calcs, rem = bb.Calculate, bb.Remediate
+	}
+	for _, c := range calcs {
+		out[c.Name] = true
+	}
+	if rem != nil {
+		walkActions(rem.Body, func(a ast.Action) {
+			if fe, ok := a.(*ast.ForEachAction); ok {
+				out[fe.Variable] = true
+			}
+		})
+	}
+	return out
+}
+
+// walkActions visits every action in body, descending into if / for-each /
+// while bodies.
+func walkActions(body []ast.Action, fn func(ast.Action)) {
+	for _, a := range body {
+		fn(a)
+		switch aa := a.(type) {
+		case *ast.IfAction:
+			walkActions(aa.Then, fn)
+			walkActions(aa.Else, fn)
+		case *ast.ForEachAction:
+			walkActions(aa.Body, fn)
+		case *ast.WhileAction:
+			walkActions(aa.Body, fn)
+		}
+	}
+}
+
+// walkRemediate visits the if / while conditions of a remediate body.
+func walkRemediate(rem *ast.RemediateClause, fn func(ast.Condition)) {
+	if rem == nil {
+		return
+	}
+	walkActions(rem.Body, func(a ast.Action) {
+		switch aa := a.(type) {
+		case *ast.IfAction:
+			walkCond(aa.Cond, fn)
+		case *ast.WhileAction:
+			walkCond(aa.Cond, fn)
+		}
+	})
+}
+
 // walkTypedConditions visits every condition a typed attribute can appear in:
 // the blocks walkBlockConditions covers plus constraint, state-machine,
-// enrich and detect `having` conditions.
+// enrich, combine, cluster and find-similar selectors, detect `having` and
+// `calculate ... where`, remediate if / while conditions and workflow step
+// guards.
 func walkTypedConditions(b ast.Block, fn func(ast.Condition)) {
 	walkBlockConditions(b, fn)
 	switch bb := b.(type) {
@@ -287,6 +396,34 @@ func walkTypedConditions(b ast.Block, fn func(ast.Condition)) {
 		for _, c := range bb.Having {
 			walkCond(c, fn)
 		}
+		for _, calc := range bb.Calculate {
+			for _, c := range calc.Where {
+				walkCond(c, fn)
+			}
+		}
+		walkRemediate(bb.Remediate, fn)
+		if bb.Recommend != nil {
+			for _, calc := range bb.Recommend.Calculate {
+				for _, c := range calc.Where {
+					walkCond(c, fn)
+				}
+			}
+			walkRemediate(bb.Recommend.Remediate, fn)
+		}
+	case *ast.RecommendBlock:
+		walkRemediate(bb.Remediate, fn)
+	case *ast.WorkflowBlock:
+		for _, st := range bb.Steps {
+			if st.When != nil {
+				walkCond(st.When, fn)
+			}
+		}
+	case *ast.CombineBlock:
+		walkSelector(bb.Selector, fn)
+	case *ast.ClusterBlock:
+		walkSelector(bb.Selector, fn)
+	case *ast.SimilarBlock:
+		walkSelector(bb.Selector, fn)
 	case *ast.ConstraintBlock:
 		walkSelector(bb.Selector, fn)
 		walkCond(bb.Require, fn)

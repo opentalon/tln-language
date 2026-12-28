@@ -160,10 +160,21 @@ func (s *Session) Assert(ctx context.Context, facts []Fact) ([]Firing, error) {
 
 // FactTypeError is returned by [Session.Assert] when facts violate the
 // program's typed attribute declarations. Violations holds one message per
-// offending fact, naming the record, the attribute and its declared type.
-// No fact from the rejected call was asserted.
+// offending fact, naming the record, the attribute and its declared type;
+// Facts holds the same violations as fields, in the same order. No fact
+// from the rejected call was asserted.
 type FactTypeError struct {
 	Violations []string
+	Facts      []FactViolation
+}
+
+// FactViolation is one fact [Session.Assert] rejected: the fact as given
+// and why it does not conform to its attribute declaration.
+type FactViolation struct {
+	RecordID  string
+	Attribute string
+	Value     any
+	Reason    string
 }
 
 func (e *FactTypeError) Error() string {
@@ -177,18 +188,19 @@ func checkFactTypes(schema attrtypes.Schema, facts []Fact) error {
 	if len(schema) == 0 {
 		return nil
 	}
-	var violations []string
+	var out FactTypeError
 	for _, f := range facts {
 		d := schema.Lookup(f.Attribute)
 		if d == nil {
 			continue
 		}
 		if err := attrtypes.Check(d, f.Value); err != nil {
-			violations = append(violations, fmt.Sprintf("record %q: %v", f.RecordID, err))
+			out.Violations = append(out.Violations, fmt.Sprintf("record %q: %v", f.RecordID, err))
+			out.Facts = append(out.Facts, FactViolation{RecordID: f.RecordID, Attribute: f.Attribute, Value: f.Value, Reason: err.Error()})
 		}
 	}
-	if len(violations) > 0 {
-		return &FactTypeError{Violations: violations}
+	if len(out.Violations) > 0 {
+		return &out
 	}
 	return nil
 }

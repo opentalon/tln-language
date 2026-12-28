@@ -1203,8 +1203,11 @@ func (p *parser) parseOneOfMembers(name string) []any {
 			n, _ := strconv.ParseFloat(p.expectNumberStr(), 64)
 			out = append(out, sign*n)
 		default:
+			// Most often a missing `]`: resume at the next block rather
+			// than reading the rest of the file as members.
 			p.errorf("attribute %q: one_of members must be string, number or boolean literals, got %q", name, p.peek().Value)
-			p.advance()
+			p.skipToBlockStart()
+			return out
 		}
 	}
 	p.expect(lexer.TokenRBracket)

@@ -30,6 +30,9 @@ attribute "sick" bool
 attribute "name" string where self != ""
 attribute "due"  date where self >= "2020-01-01"
 attribute "tags" string
+attribute "load" number where self >= 0
+attribute "cal"  date where self in ["2024-01-01", "2024-02-01"]
+attribute "off"  date where self not in ["2024-12-25"]
 `)
 	for _, c := range []struct {
 		attr string
@@ -55,6 +58,14 @@ attribute "tags" string
 		{"due", "soon", `got string "soon"`},
 		{"tags", []any{"a", "b"}, ""},
 		{"tags", []any{"a", 3.0}, "got number 3"},
+		{"load", []float64{1, 2}, ""},
+		{"load", []int{1, -2}, "number -2 violates the refinement"},
+		{"load", [2]int{1, 2}, ""},
+		{"cal", "2024-01-01", ""},
+		{"cal", time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC), ""},
+		{"cal", "2024-03-01", "violates the refinement"},
+		{"off", "2024-12-24", ""},
+		{"off", "2024-12-25", "violates the refinement"},
 	} {
 		err := Check(s.Lookup(c.attr), c.val)
 		switch {

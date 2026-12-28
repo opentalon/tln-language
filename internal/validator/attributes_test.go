@@ -103,3 +103,123 @@ workflow "W" {
   step "s" { tool "t" "x" { } }
 }`, `the change target can never occur`)
 }
+
+// A bare identifier reads the attribute of that name, so it is checked the
+// same as `attr "x"` — unless the block binds the name itself.
+func TestTypedAttributesCheckBareIdentifiers(t *testing.T) {
+	mustError(t, `attribute "status" one_of ["active", "retired"]
+rule "R" {
+  for records where status == "recvery"
+  do tag "r"
+}`, `"recvery" is not one of its values`)
+	mustClean(t, `attribute "avg_use" number where self >= 0
+detect "D" {
+  for records where type == "depot"
+  calculate avg_use from records where type == "usage" of attr "amount" average
+  having avg_use < -5
+  flag matching items
+}`)
+}
+
+// The condition sites outside walkBlockConditions: workflow step guards,
+// remediate if / while, detect calculate where, and combine / cluster /
+// find-similar selectors.
+func TestTypedAttributesCheckEveryConditionSite(t *testing.T) {
+	const bad = `attr "day.type" == "recvery"`
+	for name, src := range map[string]string{
+		"workflow step guard": `workflow "W" {
+  step "s" {
+    when ` + bad + `
+    tool "t" "x" { }
+  }
+}`,
+		"remediate if": `detect "D" {
+  for records where type == "day"
+  flag matching items
+  remediate {
+    if ` + bad + ` {
+      tool "t" "x" { }
+    }
+  }
+}`,
+		"detect calculate": `detect "D" {
+  for records where type == "depot"
+  calculate n from records where ` + bad + ` count
+  having n > 1
+  flag matching items
+}`,
+		"combine": `combine "C" {
+  for records where ` + bad + `
+  minimize attr "cost"
+  return id
+}`,
+		"cluster": `cluster "K" {
+  for records where ` + bad + `
+  by attr "x"
+}`,
+		"find similar": `find similar "S" {
+  for records where ` + bad + `
+  to attr "id"
+  within 0.2
+}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			mustError(t, attrDecls+src, `"recvery" is not one of its values`)
+		})
+	}
+}
+
+// Whether a literal satisfies a `today`-relative refinement depends on the
+// day the program runs, so the validator does not reject it at compile
+// time; kind is still checked.
+func TestTypedAttributesTimeDependentRefinementNotCheckedAtCompileTime(t *testing.T) {
+	const decl = `attribute "due" date where self <= today + 30 days
+`
+	mustClean(t, decl+`rule "R" {
+  for records where attr "due" == "2999-01-01"
+  do tag "r"
+}`)
+	mustError(t, decl+`rule "R" {
+  for records where attr "due" == "soon"
+  do tag "r"
+}`, `is declared date`)
+}
+
+func TestTypedAttributesDateMembership(t *testing.T) {
+	const decl = `attribute "due" date where self in ["2024-01-01", "2024-02-01"]
+`
+	mustClean(t, decl+`rule "R" {
+  for records where attr "due" == "2024-01-01"
+  do tag "r"
+}`)
+	mustError(t, decl+`rule "R" {
+  for records where attr "due" == "2024-03-01"
+  do tag "r"
+}`, `can never be true`)
+}
+
+// Declarations inside a module are global attribute names: they are
+// checked, conflict like top-level ones, and type rules anywhere.
+func TestTypedAttributesInModule(t *testing.T) {
+	mustError(t, `module "m" {
+  export attribute "pct" number where self >= 0 and self <= 100
+}
+rule "R" {
+  for records where attr "pct" > 150
+  do tag "r"
+}`, `can never be true`)
+	mustError(t, `module "m" {
+  export attribute "pct" number
+  export attribute "pct" string
+}`, `is declared more than once`)
+}
+
+func TestTypedAttributeRefinementCallsAreChecked(t *testing.T) {
+	for src, want := range map[string]string{
+		`attribute "x" string where self == bogus("a")`:    `unknown function "bogus"`,
+		`attribute "x" string where upper(self, 1) == "A"`: `upper expects 1 argument(s), got 2`,
+	} {
+		mustError(t, src, want)
+	}
+	mustClean(t, `attribute "x" string where length(self) <= 40 and lower(self) != "n/a"`)
+}

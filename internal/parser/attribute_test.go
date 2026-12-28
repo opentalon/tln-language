@@ -83,4 +83,11 @@ func TestAttributeDeclErrors(t *testing.T) {
 	if !pd.HasErrors() || len(prog.Blocks) != 1 {
 		t.Fatalf("want one error and the second declaration kept, got %d blocks, diags %v", len(prog.Blocks), pd)
 	}
+	// A missing `]` stops at the next block instead of reading the rest
+	// of the file as one_of members.
+	tokens, _ = lexer.Lex("t.tln", "attribute \"a\" one_of [\"x\"\nattribute \"b\" bool\nrule \"R\" {\n  for records where type == \"x\"\n  do tag \"r\"\n}")
+	prog, pd = Parse("t.tln", tokens)
+	if len(pd) != 1 || len(prog.Blocks) != 3 {
+		t.Fatalf("want one error and all three blocks, got %d blocks, diags %v", len(prog.Blocks), pd)
+	}
 }

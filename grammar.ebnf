@@ -478,7 +478,10 @@ LoggerStmt  = "logger" "." ( "info" | "warn" | "error" ) Template
    recognised only at block position followed by a STRING. The refinement is an
    ordinary Condition restricted (by the validator) to comparisons, membership
    and and/or/not over `self` and literals, and is allowed on number, string
-   and date only. At most one declaration per attribute. See docs/attributes.md. *)
+   and date only; calls in it must name a builtin with a valid argument count.
+   Allowed at top level or as a module member (`export attribute ...`), where
+   it keeps its unqualified name: attribute names are global fact keys. At most
+   one declaration per attribute across the program. See docs/attributes.md. *)
 AttributeDecl = "attribute" STRING AttrType [ "where" Condition ]
 AttrType      = "number" | "string" | "bool" | "date"
               | "one_of" "[" AttrLiteral { [ "," ] AttrLiteral } "]"

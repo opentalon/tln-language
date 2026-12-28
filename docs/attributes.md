@@ -56,9 +56,13 @@ attribute "plan.start"   date   where self >= "2024-01-01" and self <= today + 3
 
 Rules:
 
-- Declarations are top-level and have no braces; each ends where its type
-  or refinement ends.
-- One declaration per attribute — a second one is a compile error.
+- Declarations have no braces; each ends where its type or refinement
+  ends. They may sit at top level or inside a `module` (`export attribute
+  ...`). An attribute name is a fact key, global to the program, so a
+  module's declaration keeps its unqualified name and types that attribute
+  everywhere.
+- One declaration per attribute, across modules too — a second one is a
+  compile error.
 - Undeclared attributes stay untyped. A program without declarations
   behaves exactly as it did before.
 - `attribute`, `number`, `string`, `bool`, `date`, `one_of` and `self` are
@@ -71,11 +75,18 @@ Rules:
 ### 1. At compile time
 
 `tln build`, `tln test` and every API that compiles a program check each
-condition that reads a declared attribute through `attr "name"`. That covers
-rule, detect, recommend, define, predict, classify, decide, forecast, related
-and derive selectors, detect `having`, `constraint` `for`/`require`,
-state-machine guards and invariants, enrich selectors, and
-`on change attr "x" to <literal>`.
+condition that reads a declared attribute, as `attr "name"` or as a bare
+identifier (`status == "active"`). A bare identifier the block binds itself
+— a `calculate` result, a `for each` variable — is not an attribute read.
+The check covers:
+
+- rule, detect, recommend, define, predict, classify, decide, forecast,
+  related, derive, enrich, combine, cluster and `find similar` selectors;
+- detect `having` and `calculate ... where`, recommend `calculate ... where`;
+- `remediate` `if` / `while` conditions;
+- workflow step `when` guards;
+- `constraint` `for` / `require`, state-machine guards and invariants;
+- `on change attr "x" to <literal>`.
 
 | Mistake                                                   | Example                                          |
 | --------------------------------------------------------- | ------------------------------------------------ |
@@ -88,8 +99,9 @@ state-machine guards and invariants, enrich selectors, and
 
 The declarations themselves are checked too: an unknown type, a refinement
 on `bool` / `one_of`, a refinement that reads anything other than `self`, a
-literal of the wrong type inside the refinement, and numeric bounds that
-leave no value (`self > 10 and self < 5`).
+call to an unknown function or with the wrong number of arguments
+(`self == bogus("a")`), a literal of the wrong type inside the refinement,
+and numeric bounds that leave no value (`self > 10 and self < 5`).
 
 **How the impossibility check works.** For a `number` declaration, tln takes
 the refinement's top-level `and`-joined bounds of the form `self OP number`
@@ -101,6 +113,14 @@ only widens the range, so the check never reports a comparison that could be
 true. A refinement with no simple bounds skips the check. Equality and
 membership are checked exactly, by running the literal through the full
 declaration.
+
+**Refinements that read the clock.** When a refinement uses `today`,
+`now()` or `days_until(...)`, whether a literal satisfies it depends on the
+day the program runs, not the day it compiles. For such an attribute the
+compile-time check tests only the type and `one_of` membership, so
+`attr "due" == "2030-01-01"` under `where self <= today + 30 days` compiles.
+Test fixtures and `Session.Assert` still apply the full refinement, at the
+moment they run.
 
 Only conditions are checked. `do` arguments and `reason` templates are not.
 
@@ -120,9 +140,11 @@ FAIL impossible recovery
 
 `Session.Assert` checks every fact against its declaration before writing
 anything. The attribute may be named `"x"` or in the store's `":attr/x"`
-form. If any fact fails, the call returns a `*tln.FactTypeError` whose
-`Violations` lists every failure, nothing from that call is asserted, and
-no on-block fires:
+form. If any fact fails, the call returns a `*tln.FactTypeError`, nothing
+from that call is asserted, and no on-block fires. Its `Violations` lists
+every failure as a message; `Facts` lists the same failures as
+`FactViolation{RecordID, Attribute, Value, Reason}`, so a host can handle
+each rejected fact without parsing text:
 
 ```
 tln: Assert rejected: 1 fact(s) violate attribute declarations:
@@ -139,8 +161,9 @@ checked:
 - facts written with `tln.Seed`,
 - facts the program writes itself (`enrich` updates, `collect` results).
 
-A list-valued fact is checked element by element: every element of a list
-stored under a `string` attribute must be a string.
+A list-valued fact — a slice or array of any element type, such as
+`[]any`, `[]string` or `[]float64` — is checked element by element: every
+element of a list stored under a `string` attribute must be a string.
 
 ## Relation to `constraint`
 
