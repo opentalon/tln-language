@@ -223,3 +223,44 @@ func TestTypedAttributeRefinementCallsAreChecked(t *testing.T) {
 	}
 	mustClean(t, `attribute "x" string where length(self) <= 40 and lower(self) != "n/a"`)
 }
+
+// A name bound at a condition site — a define parameter, a for-each
+// variable, a calculate result — is not an attribute read there, and only
+// there: the same name elsewhere in the block is still the attribute.
+func TestTypedAttributesBoundNamesAreScopedPerSite(t *testing.T) {
+	mustClean(t, `attribute "status" one_of ["active", "retired"]
+define "d" (status) {
+  status == "other"
+}`)
+	mustClean(t, `attribute "f" one_of ["quality", "rest"]
+define "d" {
+  for each f in ["x", "y"] {
+    f == "other"
+  }
+}`)
+	mustError(t, `attribute "channel" one_of ["email", "sms"]
+detect "D" {
+  for records where channel == "wrong"
+  flag matching items
+  remediate {
+    for each channel in ["a"] {
+      tool "t" "x" { }
+    }
+  }
+}`, `"wrong" is not one of its values`)
+	mustError(t, `attribute "avg_use" number where self >= 0 and self <= 100
+detect "D" {
+  for records where avg_use > 150
+  calculate avg_use from records where type == "usage" of attr "x" average
+  flag matching items
+}`, `can never be true`)
+}
+
+func TestTypedAttributesCheckNestedPredictTrainedOn(t *testing.T) {
+	mustError(t, `attribute "day.type" one_of ["quality", "rest"]
+detect "D" {
+  for records where type == "day"
+  predict features [attr "x"] trained_on records where attr "day.type" == "recvery"
+  flag matching items
+}`, `"recvery" is not one of its values`)
+}

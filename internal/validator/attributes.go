@@ -35,21 +35,20 @@ func (v *validator) checkAttributes() {
 	for _, b := range flattenModules(v.prog.Blocks) {
 		pos := blockPos(b)
 		ctx := fmt.Sprintf("in %q", b.BlockName())
-		bound := boundNames(b)
-		ref := func(e ast.Expr) *ast.AttributeDecl {
-			switch ee := e.(type) {
-			case *ast.AttrExpr:
-				return schema[ee.Name]
-			case *ast.IdentExpr:
-				// A bare identifier reads the attribute of that name
-				// unless the block binds the name itself.
-				if !bound[ee.Name] {
+		walkTypedConditions(b, func(c ast.Condition, bound scope) {
+			ref := func(e ast.Expr) *ast.AttributeDecl {
+				switch ee := e.(type) {
+				case *ast.AttrExpr:
 					return schema[ee.Name]
+				case *ast.IdentExpr:
+					// A bare identifier reads the attribute of that
+					// name unless it is bound at this site.
+					if !bound[ee.Name] {
+						return schema[ee.Name]
+					}
 				}
+				return nil
 			}
-			return nil
-		}
-		walkTypedConditions(b, func(c ast.Condition) {
 			v.checkTypedCondition(pos, ctx, c, ref)
 		})
 		// `on change attr "x" to <literal>` can never fire on a value the
@@ -323,119 +322,137 @@ func walkCalls(e ast.Expr, fn func(*ast.CallExpr)) {
 	}
 }
 
-// boundNames returns the identifiers a block binds itself — `self`,
-// calculate results and for-each variables — which a bare identifier in
-// its conditions refers to instead of an attribute.
-func boundNames(b ast.Block) map[string]bool {
-	out := map[string]bool{attrtypes.SelfName: true}
-	var calcs []ast.CalculateClause
-	var rem *ast.RemediateClause
-	switch bb := b.(type) {
-	case *ast.DetectBlock:
-		calcs, rem = bb.Calculate, bb.Remediate
-		if bb.Recommend != nil {
-			calcs = append(calcs, bb.Recommend.Calculate...)
-		}
-	case *ast.RecommendBlock:
-		calcs, rem = bb.Calculate, bb.Remediate
+// scope is the set of identifiers bound at one condition site — `self`,
+// define parameters, calculate results, for-each variables. A bare
+// identifier in scope names that binding, not an attribute.
+type scope map[string]bool
+
+// with returns a copy of sc that also binds names.
+func (sc scope) with(names ...string) scope {
+	out := make(scope, len(sc)+len(names))
+	for n := range sc {
+		out[n] = true
 	}
-	for _, c := range calcs {
-		out[c.Name] = true
-	}
-	if rem != nil {
-		walkActions(rem.Body, func(a ast.Action) {
-			if fe, ok := a.(*ast.ForEachAction); ok {
-				out[fe.Variable] = true
-			}
-		})
+	for _, n := range names {
+		out[n] = true
 	}
 	return out
 }
 
-// walkActions visits every action in body, descending into if / for-each /
-// while bodies.
-func walkActions(body []ast.Action, fn func(ast.Action)) {
+func calcNames(calcs []ast.CalculateClause) []string {
+	out := make([]string, len(calcs))
+	for i, c := range calcs {
+		out[i] = c.Name
+	}
+	return out
+}
+
+// walkConds visits every condition in cs with the same scope.
+func walkConds(cs []ast.Condition, sc scope, fn func(ast.Condition, scope)) {
+	for _, c := range cs {
+		walkCond(c, func(c ast.Condition) { fn(c, sc) })
+	}
+}
+
+// walkRemediate visits the if / while conditions of a remediate body. A
+// for-each variable is in scope only inside its own body.
+func walkRemediate(body []ast.Action, sc scope, fn func(ast.Condition, scope)) {
 	for _, a := range body {
-		fn(a)
 		switch aa := a.(type) {
 		case *ast.IfAction:
-			walkActions(aa.Then, fn)
-			walkActions(aa.Else, fn)
+			walkConds([]ast.Condition{aa.Cond}, sc, fn)
+			walkRemediate(aa.Then, sc, fn)
+			walkRemediate(aa.Else, sc, fn)
+		case *ast.WhileAction:
+			walkConds([]ast.Condition{aa.Cond}, sc, fn)
+			walkRemediate(aa.Body, sc, fn)
 		case *ast.ForEachAction:
-			walkActions(aa.Body, fn)
-		case *ast.WhileAction:
-			walkActions(aa.Body, fn)
+			walkRemediate(aa.Body, sc.with(aa.Variable), fn)
 		}
 	}
 }
 
-// walkRemediate visits the if / while conditions of a remediate body.
-func walkRemediate(rem *ast.RemediateClause, fn func(ast.Condition)) {
-	if rem == nil {
-		return
-	}
-	walkActions(rem.Body, func(a ast.Action) {
-		switch aa := a.(type) {
-		case *ast.IfAction:
-			walkCond(aa.Cond, fn)
-		case *ast.WhileAction:
-			walkCond(aa.Cond, fn)
-		}
-	})
-}
-
-// walkTypedConditions visits every condition a typed attribute can appear in:
-// the blocks walkBlockConditions covers plus constraint, state-machine,
-// enrich, combine, cluster and find-similar selectors, detect `having` and
-// `calculate ... where`, remediate if / while conditions and workflow step
-// guards.
-func walkTypedConditions(b ast.Block, fn func(ast.Condition)) {
-	walkBlockConditions(b, fn)
+// walkTypedConditions visits every condition a typed attribute can appear
+// in, with the identifiers bound at that site: the blocks
+// walkBlockConditions covers plus constraint, state-machine, enrich,
+// combine, cluster and find-similar selectors, detect `having`,
+// `calculate ... where` and nested `predict ... trained_on`, remediate
+// if / while conditions and workflow step guards.
+//
+// Scoping follows evaluation order: a selector and a `calculate ... where`
+// run before any calculation, so only `self` is bound there; `having`, a
+// recommend `when` and remediate conditions see the calculate results;
+// define conditions see the define's parameters, and its `for each` body
+// the loop variable too.
+func walkTypedConditions(b ast.Block, fn func(ast.Condition, scope)) {
+	base := scope{attrtypes.SelfName: true}
 	switch bb := b.(type) {
 	case *ast.DetectBlock:
-		for _, c := range bb.Having {
-			walkCond(c, fn)
-		}
+		walkSelector(bb.Selector, func(c ast.Condition) { fn(c, base) })
 		for _, calc := range bb.Calculate {
-			for _, c := range calc.Where {
-				walkCond(c, fn)
+			walkConds(calc.Where, base, fn)
+		}
+		calcs := base.with(calcNames(bb.Calculate)...)
+		walkConds(bb.Having, calcs, fn)
+		if bb.Predict != nil && bb.Predict.TrainedOn != nil {
+			walkConds(bb.Predict.TrainedOn.Conditions, base, fn)
+		}
+		if bb.Remediate != nil {
+			walkRemediate(bb.Remediate.Body, calcs, fn)
+		}
+		if r := bb.Recommend; r != nil {
+			for _, calc := range r.Calculate {
+				walkConds(calc.Where, base, fn)
+			}
+			rc := calcs.with(calcNames(r.Calculate)...)
+			walkConds([]ast.Condition{r.When}, rc, fn)
+			if r.Remediate != nil {
+				walkRemediate(r.Remediate.Body, rc, fn)
 			}
 		}
-		walkRemediate(bb.Remediate, fn)
-		if bb.Recommend != nil {
-			for _, calc := range bb.Recommend.Calculate {
-				for _, c := range calc.Where {
-					walkCond(c, fn)
-				}
-			}
-			walkRemediate(bb.Recommend.Remediate, fn)
-		}
+		return
 	case *ast.RecommendBlock:
-		walkRemediate(bb.Remediate, fn)
+		for _, calc := range bb.Calculate {
+			walkConds(calc.Where, base, fn)
+		}
+		calcs := base.with(calcNames(bb.Calculate)...)
+		walkConds([]ast.Condition{bb.When}, calcs, fn)
+		if bb.Remediate != nil {
+			walkRemediate(bb.Remediate.Body, calcs, fn)
+		}
+		return
+	case *ast.DefineBlock:
+		params := base.with(bb.Params...)
+		walkConds(bb.Conditions, params, fn)
+		if bb.ForEach != nil {
+			walkConds(bb.ForEach.Body, params.with(bb.ForEach.Variable), fn)
+		}
+		return
+	}
+	walkBlockConditions(b, func(c ast.Condition) { fn(c, base) })
+	switch bb := b.(type) {
 	case *ast.WorkflowBlock:
 		for _, st := range bb.Steps {
-			if st.When != nil {
-				walkCond(st.When, fn)
-			}
+			walkConds([]ast.Condition{st.When}, base, fn)
 		}
 	case *ast.CombineBlock:
-		walkSelector(bb.Selector, fn)
+		walkSelector(bb.Selector, func(c ast.Condition) { fn(c, base) })
 	case *ast.ClusterBlock:
-		walkSelector(bb.Selector, fn)
+		walkSelector(bb.Selector, func(c ast.Condition) { fn(c, base) })
 	case *ast.SimilarBlock:
-		walkSelector(bb.Selector, fn)
+		walkSelector(bb.Selector, func(c ast.Condition) { fn(c, base) })
 	case *ast.ConstraintBlock:
-		walkSelector(bb.Selector, fn)
-		walkCond(bb.Require, fn)
+		walkSelector(bb.Selector, func(c ast.Condition) { fn(c, base) })
+		walkConds([]ast.Condition{bb.Require}, base, fn)
 	case *ast.StateMachineBlock:
-		walkSelector(bb.Selector, fn)
+		walkSelector(bb.Selector, func(c ast.Condition) { fn(c, base) })
 		for _, t := range bb.Transitions {
-			walkCond(t.When, fn)
+			walkConds([]ast.Condition{t.When}, base, fn)
 		}
 		for _, inv := range bb.Invariants {
-			walkCond(inv.Required, fn)
+			walkConds([]ast.Condition{inv.Required}, base, fn)
 		}
 	case *ast.EnrichBlock:
-		walkSelector(bb.Selector, fn)
+		walkSelector(bb.Selector, func(c ast.Condition) { fn(c, base) })
 	}
 }

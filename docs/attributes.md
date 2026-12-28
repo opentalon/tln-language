@@ -76,13 +76,17 @@ Rules:
 
 `tln build`, `tln test` and every API that compiles a program check each
 condition that reads a declared attribute, as `attr "name"` or as a bare
-identifier (`status == "active"`). A bare identifier the block binds itself
-— a `calculate` result, a `for each` variable — is not an attribute read.
-The check covers:
+identifier (`status == "active"`). A bare identifier bound where the
+condition sits is not an attribute read: a define's parameters and its
+`for each` variable inside that body, a `calculate` result in `having`, a
+recommend `when` and remediate conditions, and a remediate `for each`
+variable inside its body. Selectors and `calculate ... where` run before any
+calculation, so there a bare name is always the attribute. The check covers:
 
 - rule, detect, recommend, define, predict, classify, decide, forecast,
   related, derive, enrich, combine, cluster and `find similar` selectors;
-- detect `having` and `calculate ... where`, recommend `calculate ... where`;
+- detect `having`, `calculate ... where` and nested `predict ... trained_on`,
+  recommend `calculate ... where`;
 - `remediate` `if` / `while` conditions;
 - workflow step `when` guards;
 - `constraint` `for` / `require`, state-machine guards and invariants;
