@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/opentalon/tln-language/internal/ast"
+	"github.com/opentalon/tln-language/internal/attrtypes"
 	"github.com/opentalon/tln-language/internal/executor"
 	"github.com/opentalon/tln-language/internal/factstore"
 	tlnlog "github.com/opentalon/tln-language/internal/log"
@@ -46,8 +47,9 @@ type Session struct {
 	disp    *reactive.Dispatcher
 	unsub   func()
 	exec    *executor.Executor
-	runCtx  map[string]any // WithContext default; nil = none
-	pending []Firing       // accumulator for the in-flight Assert/Retract call
+	runCtx  map[string]any   // WithContext default; nil = none
+	attrs   attrtypes.Schema // typed attribute declarations, checked on Assert
+	pending []Firing         // accumulator for the in-flight Assert/Retract call
 }
 
 // NewSession compiles src and returns a Session ready to receive facts.
@@ -114,10 +116,11 @@ func NewSession(src string, opts ...Option) (*Session, error) {
 	exec.Queue = cfg.queue
 
 	s := &Session{
-		store: store,
+		store:  store,
 		plans:  plans,
 		exec:   exec,
 		runCtx: cfg.runCtx,
+		attrs:  attrtypes.FromBlocks(prog.Blocks),
 	}
 	s.disp = reactive.New(s.handle)
 	for _, on := range onBlocks {
@@ -133,14 +136,73 @@ func NewSession(src string, opts ...Option) (*Session, error) {
 // synchronously during the call; the returned slice records every
 // firing, in dispatch order. An unchanged re-assert emits no events and
 // therefore produces no firings.
+//
+// Facts are checked against the program's typed attribute declarations
+// (`attribute "x" number where ...`) before anything is written: if any
+// fact violates its declaration, Assert returns a *[FactTypeError] listing
+// every violation and asserts none of the call's facts. Facts on
+// undeclared attributes are never checked. Facts already in a store passed
+// via [WithFactStore], and facts the program itself writes (enrich/collect
+// updates), are not re-checked — the check guards the host's Assert
+// boundary only.
 func (s *Session) Assert(ctx context.Context, facts []Fact) ([]Firing, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pending = nil
+	if err := checkFactTypes(s.attrs, facts); err != nil {
+		return nil, err
+	}
 	if err := s.store.Assert(s.withRunContext(ctx), facts); err != nil {
 		return s.pending, err
 	}
 	return s.pending, nil
+}
+
+// FactTypeError is returned by [Session.Assert] when facts violate the
+// program's typed attribute declarations. Violations holds one message per
+// offending fact, naming the record, the attribute and its declared type;
+// Facts holds the same violations as fields, in the same order. No fact
+// from the rejected call was asserted.
+type FactTypeError struct {
+	Violations []string
+	Facts      []FactViolation
+}
+
+// FactViolation is one fact [Session.Assert] rejected: the fact as given
+// and why it does not conform to its attribute declaration.
+type FactViolation struct {
+	RecordID  string
+	Attribute string
+	Value     any
+	Reason    string
+}
+
+func (e *FactTypeError) Error() string {
+	return fmt.Sprintf("tln: Assert rejected: %d fact(s) violate attribute declarations:\n  %s",
+		len(e.Violations), strings.Join(e.Violations, "\n  "))
+}
+
+// checkFactTypes validates every fact against its attribute declaration,
+// returning a *FactTypeError when any fails.
+func checkFactTypes(schema attrtypes.Schema, facts []Fact) error {
+	if len(schema) == 0 {
+		return nil
+	}
+	var out FactTypeError
+	for _, f := range facts {
+		d := schema.Lookup(f.Attribute)
+		if d == nil {
+			continue
+		}
+		if err := attrtypes.Check(d, f.Value); err != nil {
+			out.Violations = append(out.Violations, fmt.Sprintf("record %q: %v", f.RecordID, err))
+			out.Facts = append(out.Facts, FactViolation{RecordID: f.RecordID, Attribute: f.Attribute, Value: f.Value, Reason: err.Error()})
+		}
+	}
+	if len(out.Violations) > 0 {
+		return &out
+	}
+	return nil
 }
 
 // Retract removes facts matching the pattern. Any `on retract` blocks

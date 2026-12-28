@@ -42,6 +42,7 @@ func Validate(file string, prog *ast.Program) diagnostic.List {
 	v.checkThresholds()
 	v.checkDerives()
 	v.checkUntrusted()
+	v.checkAttributes()
 	return v.diags
 }
 
@@ -423,6 +424,11 @@ func (v *validator) checkDuplicates() {
 		// Repeated `untrusted "x"` declarations are harmless; checkUntrusted
 		// warns about them instead.
 		if _, isDecl := b.(*ast.UntrustedBlock); isDecl {
+			continue
+		}
+		// Attribute declarations report their own duplicates (checkAttributes)
+		// with a message naming the attribute.
+		if _, isAttr := b.(*ast.AttributeDecl); isAttr {
 			continue
 		}
 		name := b.BlockName()
@@ -1387,6 +1393,8 @@ func blockPos(b ast.Block) ast.Pos {
 	case *ast.ModelBlock:
 		return bb.Pos
 	case *ast.UntrustedBlock:
+		return bb.Pos
+	case *ast.AttributeDecl:
 		return bb.Pos
 	}
 	return ast.Pos{}

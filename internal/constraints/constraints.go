@@ -505,6 +505,35 @@ func EvalExpr(e ast.Expr, record map[string]any, now time.Time) (any, error) {
 
 // evalCall evaluates a builtin function call (the string toolkit). Args are
 // evaluated first, then dispatched by name. Arity mismatches are errors.
+// builtinArity is the {min, max} argument count of every function evalCall
+// knows; max -1 means variadic.
+var builtinArity = map[string][2]int{
+	"upper": {1, 1}, "lower": {1, 1}, "trim": {1, 1}, "length": {1, 1},
+	"replace": {3, 3}, "concat": {0, -1}, "substring": {2, 3},
+	"split": {2, 2}, "join": {2, 2}, "now": {0, 0}, "date": {1, 1},
+	"days_until": {1, 1}, "days_between": {2, 2},
+}
+
+// CheckCall reports whether name is a builtin the condition evaluator knows
+// and n is an argument count it accepts, so a bad call is caught at compile
+// time instead of failing every evaluation.
+func CheckCall(name string, n int) error {
+	a, ok := builtinArity[name]
+	if !ok {
+		return fmt.Errorf("unknown function %q", name)
+	}
+	if n < a[0] || (a[1] >= 0 && n > a[1]) {
+		switch {
+		case a[0] == a[1]:
+			return fmt.Errorf("%s expects %d argument(s), got %d", name, a[0], n)
+		case a[1] < 0:
+			return fmt.Errorf("%s expects at least %d argument(s), got %d", name, a[0], n)
+		}
+		return fmt.Errorf("%s expects %d to %d arguments, got %d", name, a[0], a[1], n)
+	}
+	return nil
+}
+
 func evalCall(c *ast.CallExpr, record map[string]any, now time.Time) (any, error) {
 	args := make([]any, len(c.Args))
 	for i, a := range c.Args {
@@ -766,6 +795,12 @@ func coerceTime(v any) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// CoerceDate is the exported coerceTime: it accepts a time.Time or an
+// RFC 3339 / YYYY-MM-DD string and returns the day-truncated UTC date. The
+// typed-attribute checker uses it so a `date` attribute accepts exactly the
+// values the condition evaluator can compare chronologically.
+func CoerceDate(v any) (time.Time, bool) { return coerceTime(v) }
+
 // dateOnly truncates to midnight UTC so date-only values compare cleanly.
 func dateOnly(t time.Time) time.Time {
 	t = t.UTC()
@@ -806,11 +841,17 @@ func toFloat(v any) (float64, bool) {
 	return 0, false
 }
 
+// equal is `==` as membership sees it: numeric across Go number types and
+// chronological when either side is a date, the same as compare, so
+// `self in ["2024-01-01"]` matches a time.Time value.
 func equal(a, b any) bool {
 	if af, ok := toFloat(a); ok {
 		if bf, ok := toFloat(b); ok {
 			return af == bf
 		}
+	}
+	if at, bt, ok := bothDates(a, b); ok {
+		return at.Equal(bt)
 	}
 	return a == b
 }

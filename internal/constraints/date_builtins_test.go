@@ -1,6 +1,7 @@
 package constraints
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -103,5 +104,49 @@ func TestDaysUntilBadDate(t *testing.T) {
 	cmp := prog.Blocks[0].(*ast.DetectBlock).Selector.Conditions[0].(*ast.CompareCondition)
 	if _, err := EvalExpr(cmp.Left, map[string]any{"d": "not-a-date"}, time.Now().UTC()); err == nil {
 		t.Fatal("expected an error for an unrecognizable date")
+	}
+}
+
+// `in` compares a date chronologically, the same as `==`: a time.Time value
+// matches its date-formatted string member.
+func TestMembershipComparesDates(t *testing.T) {
+	src := `detect "D" { for records where attr "d" in ["2024-01-01", "2024-02-01"] }`
+	tokens, _ := lexer.Lex("t.tln", src)
+	prog, pd := parser.Parse("t.tln", tokens)
+	if pd.HasErrors() {
+		t.Fatalf("parse: %v", pd)
+	}
+	cond := prog.Blocks[0].(*ast.DetectBlock).Selector.Conditions[0]
+	for v, want := range map[any]bool{
+		time.Date(2024, 2, 1, 9, 30, 0, 0, time.UTC): true,
+		"2024-01-01": true,
+		time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC): false,
+		"Jan 1": false,
+	} {
+		if ok, err := EvalConditionAt(cond, map[string]any{"d": v}, testNow); err != nil || ok != want {
+			t.Errorf("d=%v: ok=%v err=%v, want %v", v, ok, err, want)
+		}
+	}
+}
+
+// CheckCall knows exactly the functions evalCall implements.
+func TestCheckCallMatchesEvalCall(t *testing.T) {
+	for name, a := range builtinArity {
+		args := make([]ast.Expr, a[0])
+		for i := range args {
+			args[i] = &ast.LiteralExpr{Value: "2024-01-01"}
+		}
+		if err := CheckCall(name, len(args)); err != nil {
+			t.Errorf("CheckCall(%s, %d): %v", name, len(args), err)
+		}
+		if _, err := evalCall(&ast.CallExpr{Func: name, Args: args}, nil, testNow); err != nil && strings.Contains(err.Error(), "unknown function") {
+			t.Errorf("%s is in builtinArity but evalCall does not know it", name)
+		}
+	}
+	if err := CheckCall("bogus", 0); err == nil || !strings.Contains(err.Error(), `unknown function "bogus"`) {
+		t.Errorf("CheckCall(bogus) = %v", err)
+	}
+	if err := CheckCall("substring", 4); err == nil || !strings.Contains(err.Error(), "expects 2 to 3 arguments, got 4") {
+		t.Errorf("CheckCall(substring, 4) = %v", err)
 	}
 }

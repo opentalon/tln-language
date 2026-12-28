@@ -26,6 +26,9 @@
   `on retract` blocks that fire when facts mutate.
 - **[Integrity constraints](./constraints.md)** — `constraint` blocks
   with `require` / `on_violation reject|warn|quarantine`.
+- **[Typed attributes](./attributes.md)** — `attribute "x" number where …` /
+  `one_of [...]` declarations checked at compile time, in test fixtures and on
+  `Session.Assert`.
 - **[Time-travel queries](./time_travel.md)** — `was ( … ) N <unit> ago`
   detect conditions over a backend's write history (`TimeTraveler`).
 - **[Classification](./classify.md)** — `classify` blocks: kNN over

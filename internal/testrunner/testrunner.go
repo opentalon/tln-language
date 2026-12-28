@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/opentalon/tln-language/internal/ast"
+	"github.com/opentalon/tln-language/internal/attrtypes"
 	"github.com/opentalon/tln-language/internal/constraints"
 	"github.com/opentalon/tln-language/internal/diagnostic"
 	"github.com/opentalon/tln-language/internal/factstore"
@@ -59,10 +60,15 @@ func Run(prog *ast.Program, plans map[string]*planner.QueryPlan) []TestResult {
 func RunWithRegistry(prog *ast.Program, plans map[string]*planner.QueryPlan, reg *mlruntime.Registry) []TestResult {
 	tunings := computeTunings(prog, plans)
 	progBlocks := indexProgBlocks(prog)
+	schema := attrtypes.FromBlocks(prog.Blocks)
 	var results []TestResult
 	for _, b := range prog.Blocks {
 		tb, ok := b.(*ast.TestBlock)
 		if !ok {
+			continue
+		}
+		if errs := givenTypeErrors(schema, tb); len(errs) > 0 {
+			results = append(results, TestResult{Name: tb.Name, Errors: errs})
 			continue
 		}
 		tr, _ := runOneTuned(tb, plans, reg, tunings, progBlocks)
@@ -92,10 +98,15 @@ func Trace(prog *ast.Program, plans map[string]*planner.QueryPlan) []TraceResult
 	reg := mlruntime.NewRegistry()
 	tunings := computeTunings(prog, plans)
 	progBlocks := indexProgBlocks(prog)
+	schema := attrtypes.FromBlocks(prog.Blocks)
 	var out []TraceResult
 	for _, b := range prog.Blocks {
 		tb, ok := b.(*ast.TestBlock)
 		if !ok {
+			continue
+		}
+		if errs := givenTypeErrors(schema, tb); len(errs) > 0 {
+			out = append(out, TraceResult{Name: tb.Name, Block: tb.WhenBlock, Errors: errs})
 			continue
 		}
 		tr, steps := runOneTuned(tb, plans, reg, tunings, progBlocks)
@@ -431,6 +442,32 @@ func runOneTuned(
 		FireBlockLoggers(b, flagged, entities, time.Now().UTC())
 	}
 	return result, trace
+}
+
+// givenTypeErrors checks a test's `given { attr N "x" value }` facts against
+// the program's typed attribute declarations. A fixture that violates a
+// declaration describes data the runtime would reject, so the test fails
+// with one message per offending fact instead of running on impossible data.
+func givenTypeErrors(schema attrtypes.Schema, tb *ast.TestBlock) []string {
+	if len(schema) == 0 {
+		return nil
+	}
+	var errs []string
+	for _, d := range tb.Given {
+		if d.Kind != "attr" {
+			continue
+		}
+		for name, v := range d.Fields {
+			decl := schema.Lookup(name)
+			if decl == nil {
+				continue
+			}
+			if err := attrtypes.Check(decl, v); err != nil {
+				errs = append(errs, fmt.Sprintf("given attr %d %q: %v", d.ID, name, err))
+			}
+		}
+	}
+	return errs
 }
 
 func buildEntities(data []ast.TestDatum) map[int]*entity {

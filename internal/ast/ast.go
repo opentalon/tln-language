@@ -512,6 +512,7 @@ func (*DeriveBlock) blockNode()       {}
 func (*ModelBlock) blockNode()        {}
 func (*ModuleBlock) blockNode()       {}
 func (*UntrustedBlock) blockNode()    {}
+func (*AttributeDecl) blockNode()     {}
 
 func (b *DetectBlock) BlockName() string       { return b.Name }
 func (b *RuleBlock) BlockName() string         { return b.Name }
@@ -540,6 +541,40 @@ func (b *ModuleBlock) BlockName() string       { return "module " + b.Namespace 
 // BlockName is prefixed so a declaration never collides with a block named
 // after the same server (e.g. `enrich "llm"`).
 func (b *UntrustedBlock) BlockName() string { return "untrusted " + b.Server }
+
+// BlockName is prefixed so a declaration never collides with a rule or
+// detect block that happens to share the attribute's name.
+func (b *AttributeDecl) BlockName() string { return "attribute " + b.Name }
+
+// AttributeDecl is a top-level typed attribute declaration — a refinement
+// type for one attribute:
+//
+//	attribute "recovery.pct" number where self >= 0 and self <= 100
+//	attribute "day.type"     one_of ["quality", "rest"]
+//
+// Type is one of the AttrType* constants. OneOf holds the allowed literal
+// values (string, float64 or bool) when Type is AttrTypeOneOf. Where is an
+// optional refinement over the value, bound to the bare identifier `self`
+// (number/string/date only). The declaration is checked at compile time
+// against conditions that read the attribute, against `.tln.test` given
+// facts, and on Session.Assert. Undeclared attributes stay untyped. See
+// docs/attributes.md.
+type AttributeDecl struct {
+	Pos   Pos
+	Name  string
+	Type  string
+	OneOf []any
+	Where Condition
+}
+
+// Attribute declaration types.
+const (
+	AttrTypeNumber = "number"
+	AttrTypeString = "string"
+	AttrTypeBool   = "bool"
+	AttrTypeDate   = "date"
+	AttrTypeOneOf  = "one_of"
+)
 
 // ModelBlock is a named ML model carrying inline fitted params (issue #13
 // ML-module system). v1 is a lazy kNN classifier: the "fitted" params are

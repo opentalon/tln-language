@@ -30,6 +30,7 @@ Block     = DetectBlock
           | ModelBlock
           | ModuleBlock
           | UntrustedBlock
+          | AttributeDecl
 
 (* ─── connector ──────────────────────────────────────────────────────────────── *)
 
@@ -468,6 +469,23 @@ OnAction    = LoggerStmt
             | "workflow" STRING
 
 LoggerStmt  = "logger" "." ( "info" | "warn" | "error" ) Template
+
+(* ─── attribute (typed attribute declarations) ────────────────────────────── *)
+
+(* A refinement type for one attribute. Brace-less: the declaration ends where
+   its type (and optional refinement) ends. `attribute`, the type names and
+   `self` are contextual identifiers, not reserved keywords — `attribute` is
+   recognised only at block position followed by a STRING. The refinement is an
+   ordinary Condition restricted (by the validator) to comparisons, membership
+   and and/or/not over `self` and literals, and is allowed on number, string
+   and date only; calls in it must name a builtin with a valid argument count.
+   Allowed at top level or as a module member (`export attribute ...`), where
+   it keeps its unqualified name: attribute names are global fact keys. At most
+   one declaration per attribute across the program. See docs/attributes.md. *)
+AttributeDecl = "attribute" STRING AttrType [ "where" Condition ]
+AttrType      = "number" | "string" | "bool" | "date"
+              | "one_of" "[" AttrLiteral { [ "," ] AttrLiteral } "]"
+AttrLiteral   = STRING | [ "-" ] NUMBER | BOOLEAN
 
 (* ─── constraint (integrity constraints) ────────────────────────────────────── *)
 
